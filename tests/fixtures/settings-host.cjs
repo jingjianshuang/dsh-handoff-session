@@ -92,6 +92,7 @@ async function main(phase) {
   assert.equal(readJson(installAnchor).version, version, 'integration requires the specified DSH release')
   const req = createRequire(installAnchor)
   const app = await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-app-boot')).href)
+  const { isRemoteJsonValue } = await import(pathToFileURL(req.resolve('@deepseek-ai/dsh-typert-protocol')).href)
   if (phase === 'save') prepareProfile(dir)
   const profile = app.loadProfileDirectory('dsh', dir, installAnchor)
   assert.deepEqual(profile.skippedBundles, [])
@@ -134,7 +135,11 @@ async function main(phase) {
     assert.deepEqual(a.user, limits)
     checkStored(limits)
     const session = makeSession(ctx), request = { scope: { session } }
-    const snapshot = () => ctx.sessionProjections.snapshot(session, [wireKey]).values[wireKey]
+    const snapshot = () => {
+      const block = ctx.sessionProjections.snapshot(session, [wireKey]).values[wireKey]
+      assert.equal(isRemoteJsonValue(block), true, 'the actual rc.5 transport guard must accept every pressure projection')
+      return block
+    }
     const before = await ctx.systemPrompt.assemble(request), beforeWire = snapshot()
     const target = beforeWire?.settingsNs
     assert.equal(target, ns, 'the panel must address the namespace supplied by the Host projection')

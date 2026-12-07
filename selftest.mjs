@@ -27,6 +27,10 @@ const stalePresets = new Set()
 // Workspaces the fixture registry reports; a handoff into a subdirectory of one
 // exercises the refused-attach path.
 const workspaces = []
+// Workspace membership per workspace id. A Session whose stored log exists but
+// which no workspace lists is the refused-attach leftover that must never be
+// reused, so the registry has to answer with real sessionIds.
+const workspaceMembers = new Map()
 
 const state = {
   turn: 22,
@@ -126,7 +130,9 @@ const ctx = {
       return () => {}
     },
   },
-  workspaceRegistry: { list: () => workspaces },
+  workspaceRegistry: {
+    list: () => workspaces.map((workspace) => ({ ...workspace, sessionIds: [...(workspaceMembers.get(workspace.id) ?? [])] })),
+  },
   agents: { currentInitiator: () => undefined },
   // Host services the durability probe reaches through ctx.get: optional, so
   // the fallback chain stays testable by switching them off.
@@ -172,6 +178,12 @@ const ctx = {
       const sessionId = `new-session-${++createdCount}`
       liveSessions.add(sessionId)
       persistedSessions.add(sessionId)
+      // Real DSH lists a freshly created Session in the workspace it belongs to.
+      if (typeof request.workspaceId === 'string') {
+        const members = workspaceMembers.get(request.workspaceId) ?? []
+        members.push(sessionId)
+        workspaceMembers.set(request.workspaceId, members)
+      }
       return { sessionId, agentPreset: request.agentPreset }
     },
     async prompt(request, signal) {
@@ -216,6 +228,8 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.cacheReadTokens, 800)
+const wire = projection.wire.view(folded)
+assert.deepEqual(JSON.parse(JSON.stringify(wire)), wire, 'pressure projection must be lossless JSON data')
 
 // A successful tool result flips the handoff flag; a failed one does not.
 folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'call-1' } })
@@ -447,7 +461,61 @@ const nestedCwd = await tool.execute(
 )
 assert.equal(nestedCwd.status, 'created')
 assert.match(nestedCwd.message, /subdirectory/)
+// The attach was refused, so no workspace lists the new Session. Handing over
+// again must not reuse that stranded Session: it is exactly the leftover that
+// strands the user in a conversation the UI cannot open.
+assert.equal(workspaceMembers.get('ws-parent')?.length ?? 0, 0)
+const strandedRetry = await tool.execute(
+  { summary: 'stranded retry', nextPrompt: 'stranded retry' },
+  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+)
+if (process.env.EXPECT_OLD) console.error('DIAG nested=', nestedCwd.newSessionId, 'status=', strandedRetry.status, 'new=', strandedRetry.newSessionId)
+assert.equal(strandedRetry.status, 'created')
+assert.notEqual(strandedRetry.newSessionId, nestedCwd.newSessionId)
+
+// A Session the registry does list stays reusable, so the guard above does not
+// turn every handoff into a fresh Session.
 workspaces.pop()
+workspaces.push({ id: 'ws-home', path: join(temp, '..') })
+workspaceMembers.set('ws-home', [strandedRetry.newSessionId])
+const listedRetry = await tool.execute(
+  { summary: 'listed retry', nextPrompt: 'listed retry' },
+  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+)
+assert.equal(listedRetry.status, 'reused', 'a listed Session is reusable')
+assert.equal(listedRetry.newSessionId, strandedRetry.newSessionId)
+workspaces.pop()
+
+// A parent listed before an exact nested workspace must not shadow it.
+// Also exercise separator/case normalization and reject sibling prefix matches.
+for (const alternatePath of [false, true]) {
+  const attached = []
+  const childPath = alternatePath ? temp.replaceAll('\\', '/').toUpperCase() + '/' : temp
+  workspaces.push(
+    { id: 'ws-prefix-only', path: temp.slice(0, -1), attachSession: () => attached.push('prefix') },
+    { id: 'ws-outer', path: join(temp, '..'), attachSession: () => attached.push('parent') },
+    { id: 'ws-inner', path: childPath, attachSession: id => { attached.push('child'); workspaceMembers.set('ws-inner', [id]) } },
+  )
+  try {
+    const specific = await tool.execute(
+      { summary: 'most specific workspace', nextPrompt: 'continue here', forceNew: true },
+      { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+    )
+    assert.equal(specific.status, 'created')
+    assert.ok(createdRequest.workspaceId === 'ws-inner' || attached.includes('child'), 'the most specific workspace must own the successor')
+    assert.ok(!attached.includes('parent') && !attached.includes('prefix'), 'an ancestor or sibling prefix must not receive the successor')
+    assert.ok(workspaceMembers.get('ws-inner').includes(specific.newSessionId))
+    const specificRetry = await tool.execute(
+      { summary: 'reuse specific workspace', nextPrompt: 'continue here' },
+      { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+    )
+    assert.equal(specificRetry.status, 'reused')
+    assert.equal(specificRetry.newSessionId, specific.newSessionId)
+  } finally {
+    workspaces.splice(-3)
+    workspaceMembers.delete('ws-inner')
+  }
+}
 
 // Compatibility: a DSH build that exposes only the hard requirements (tools +
 // systemPrompt) must still activate. Missing optional services produce warnings,
