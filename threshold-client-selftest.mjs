@@ -27,8 +27,25 @@ function makeHost() {
   let revision = 0
   const value = { ...initial }, listeners = new Set(), resets = new Set(), writes = []
   const row = () => ({ ns, value: { ...value }, user: { ...value, turnsSoft: 999 }, revision, applies: 'live' })
-  return {
+  const sessionValues = new Map(), sessionRevisions = new Map(), sessionWrites = []
+  const sessionRow = id => ({ version: 1, available: true, ns, sessionId: id,
+    source: sessionValues.has(id) ? 'session' : 'global', revision: sessionRevisions.get(id) ?? `global-${revision}`,
+    effective: { ...(sessionValues.get(id) ?? value) }, override: sessionValues.has(id) ? { ...sessionValues.get(id) } : null })
+  const invoke = async (id, input) => {
+    const current = sessionRow(id)
+    if (input.action === 'describe') return { ...current, ok: true, marker: 'dsh-handoff-session/thresholds', action: 'describe' }
+    sessionWrites.push({ id, ...input })
+    if (input.expectedRevision !== current.revision) return { ...current, ok: false, code: 'conflict', message: 'stale Session revision' }
+    if (input.action === 'set') sessionValues.set(id, { ...input.values })
+    else if (input.action === 'clear') sessionValues.delete(id)
+    sessionRevisions.set(id, `session-${id}-${sessionWrites.length}`)
+    return { ...sessionRow(id), ok: true, marker: 'dsh-handoff-session/thresholds', action: input.action }
+  }
+  const host = {
     listeners, resets, writes, value, readCount: 0, writable: true, validRow: true,
+    sessionValues, sessionRevisions, sessionWrites,
+    wire(id) { const sessionThresholds = sessionRow(id); return { ...projection, sessionId: id, sessionThresholds, metrics: projection.metrics.map(m => m.id === 'context' ? { ...m, watch: value.contextWatch, soft: sessionThresholds.effective.contextSoft, urgent: sessionThresholds.effective.contextUrgent, level: projection.ratio >= sessionThresholds.effective.contextUrgent ? 'urgent' : projection.ratio >= sessionThresholds.effective.contextSoft ? 'recommended' : projection.ratio >= sessionThresholds.effective.contextWatch ? 'watch' : 'low' } : m) } },
+    commands: { async execute(id, line) { const m = line.match(/^\/session-handoff-thresholds (.+)$/); if (!m) return fail('invalid-input'); const result = await invoke(id, JSON.parse(m[1])); return { ok: true, value: { result: { kind: result.ok ? 'success' : 'error', text: JSON.stringify(result) } } } } },
     async describe() {
       this.readCount++
       if (this.rejectRead) throw Error('test read refused')
@@ -48,11 +65,13 @@ function makeHost() {
       return ok(row())
     },
     emit(target = ns) { for (const fn of listeners) fn(target, revision) },
+    emitSession(id) { this.wire(id); for (const fn of resets) fn() },
     restart(fields) {
       revision = 0; Object.assign(value, initial, fields)
       for (const fn of resets) fn()
     },
   }
+  return host
 }
 
 // Small render harness with state, dependency-aware effects and unmount. The
@@ -108,22 +127,25 @@ function page(host, lang = 'en', options = {}) {
     on(event, fn) { assert.equal(event, 'connection/reset'); host.resets.add(fn); return () => host.resets.delete(fn) },
     locale: { register: (_, l, d) => { dictionaries[l] = d }, bind: () => key => dictionaries[lang][key] },
     slots: { inject: (_, fn) => fn(), register: (_, fn) => { component = fn } },
-    get(name) { return name === 'remote.settings' ? this.remote?.settings : this[name] },
+    get(name) { return name === 'remote.settings' ? this.remote?.settings : name === 'remote.commands' ? this.remote?.commands : this[name] },
   }
   if (!options.noSettings) ctx.remote = {
     settings: { describe: () => host.describe(), update: (...args) => host.update(...args) },
+    commands: options.noCommands ? undefined : host.commands,
     $on(event, fn) {
       assert.equal(event, 'settings/document-updated')
       host.listeners.add(fn); return () => host.listeners.delete(fn)
     },
   }
   definition.factory(name => { assert.equal(name, 'react'); return React }).apply(ctx)
-  const props = { sessionId: 'isolated', useProjection: () => projection, inputActions: { setDraft: noop, submit: noop }, ...options.props }
+  const props = { sessionId: options.props?.sessionId ?? 'isolated', useAccess: () => false, useProjection: () => options.props?.useProjection?.() ?? projection, inputActions: { setDraft: noop, submit: noop }, ...options.props }
+  if (options.describeDenied) props.useRemoteAccess = action => action === 'settings/update'
   const cleanup = cells => cells.forEach(cell => cell?.dispose?.())
   function render() {
     dirty = false; visited = new Set(); effects = []
     tree = component(props)
     for (const [key, cells] of frames) if (!visited.has(key)) { cleanup(cells); frames.delete(key) }
+    options.onRender?.({ props, nodes: nodes(), text })
     for (const effect of effects) effect()
   }
   function* walk(node) {
@@ -150,6 +172,14 @@ function page(host, lang = 'en', options = {}) {
   }
   return {
     settle, input, button, cls, text, nodes, click,
+    setProps: async next => { Object.assign(props, next); dirty = true; await settle() },
+    redraw: async () => { dirty = true; await settle() },
+    scope: () => nodes().find(n => n.type === 'select' && n.props.name === 'thresholdScope'),
+    selectScope: async value => {
+      const n = nodes().find(n => n.type === 'select' && n.props.name === 'thresholdScope')
+      assert.ok(n && !n.props.disabled, 'scope selector must be present and enabled')
+      n.props.onChange({ target: { value } }); await settle()
+    },
     focused: () => focusedRef && nodes().find(n => n.props.ref === focusedRef),
     escape: async () => { for (const fn of events.get('keydown') ?? []) fn({ key: 'Escape' }); await settle() },
     outside: async () => { focusedRef = null; for (const fn of events.get('mousedown') ?? []) fn({ target: {} }); await settle() },
@@ -352,12 +382,93 @@ for (const options of [{ noSettings: true }, {}]) {
   assert.equal(bad.writes.length, 0)
   p.close()
 }
+const unavailableHost = makeHost()
+unavailableHost.commands.execute = async () => ({ ok: true, value: { commandId: 'storage-error', result: {
+  kind: 'error', text: JSON.stringify({ ok: false, code: 'unavailable', message: 'Session threshold storage unavailable: C:/private/state.json' }),
+} } })
+const unavailableProjection = { ...projection, sessionId: 'isolated', settingsNs: ns, sessionThresholds: {
+  version: 1, available: false, ns, sessionId: 'isolated', source: 'unavailable', effective: { ...initial },
+  reason: String.raw`storage unavailable at C:\secret\profile\state.json`,
+} }
+const unavailableSession = page(unavailableHost, 'en', { props: { useProjection: () => unavailableProjection, useAccess: () => true } })
+await unavailableSession.open()
+assert.equal(unavailableSession.scope().props.value, 'session', 'an unavailable descriptor remains selected so its storage error can be explained')
+assert.match(unavailableSession.text(unavailableSession.cls('dsh-handoff-thresholds')), /Session threshold storage is unavailable: storage unavailable at \[path\]/)
+assert.match(unavailableSession.text(unavailableSession.cls('dsh-handoff-thresholds')), /Session threshold storage unavailable: \[path\]/)
+assert.doesNotMatch(unavailableSession.text(unavailableSession.cls('dsh-handoff-thresholds')), /private|state\.json/, 'generic Session errors must not expose Host filesystem paths')
+await unavailableSession.selectScope('global')
+assert.equal(unavailableSession.input('contextSoft').props.value, '68', 'global values remain available when Session storage is unavailable')
+assert.equal(unavailableSession.level(), 'watch', 'pressure falls back to the same global values as the Host')
 const acl = makeHost()
-const viewOnly = page(acl, 'en', { props: { useRemoteAccess: action => action === 'settings/describe' } })
+const viewOnly = page(acl, 'en', { props: { useProjection: () => projection, useAccess: () => true, useRemoteAccess: action => action === 'settings/describe' } })
 await viewOnly.open(); assert.ok(viewOnly.input('turnsSoft').props.disabled); assert.match(viewOnly.status(), /read-only/)
-const denied = page(acl, 'en', { props: { useRemoteAccess: () => false } })
+const denied = page(acl, 'en', { props: { useAccess: () => false, useRemoteAccess: () => false } })
 await denied.open(false); assert.equal(denied.button('Threshold settings'), undefined)
 assert.equal(acl.readCount, 1); assert.equal(acl.writes.length, 0)
-for (const p of [a, b, zh, racing, ro, viewOnly, denied]) p.close()
+const noSessionAccess = page(acl, 'en', { props: { useAccess: () => false } })
+await noSessionAccess.open()
+assert.ok(noSessionAccess.cls('dsh-handoff-thresholds'), 'global threshold access still permits opening the settings panel')
+assert.equal(noSessionAccess.scope(), undefined, 'session-scope controls remain hidden without Session ACL')
+assert.notEqual(noSessionAccess.input('turnsSoft').props.disabled, true, 'global settings remain editable without session command ACL')
+assert.equal(acl.writes.length, 0)
+const sessionOnly = page(acl, 'en', { describeDenied: true, props: { sessionId: 'session-only', useAccess: () => true,
+  useProjection: () => acl.wire('session-only') } })
+await sessionOnly.open()
+assert.ok(sessionOnly.scope(), 'Session scope stays available without global describe permission')
+assert.equal(sessionOnly.scope().props.value, 'session')
+assert.equal(sessionOnly.scope().children.some(child => child?.props?.value === 'global'), false, 'global option requires global describe permission')
+assert.notEqual(sessionOnly.input('turnsSoft').props.disabled, true, 'Session fields are editable without global describe permission')
+await sessionOnly.change('turnsSoft', '160')
+await sessionOnly.click(sessionOnly.button('Save thresholds'))
+assert.equal(acl.sessionValues.get('session-only').turnsSoft, 160, 'session-only writes remain usable without global settings access')
+assert.equal(acl.writes.length, 0, 'session-only save must not call global settings update')
+const scopeHost = makeHost()
+const scoped = page(scopeHost, 'en', { props: { sessionId: 'session-A', useAccess: () => true, useProjection: () => scopeHost.wire('session-A') } })
+await scoped.open()
+assert.equal(scoped.scope().props.value, 'session', 'session-specific scope is the default')
+assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /Handoff and forked Sessions do not inherit/)
+await scoped.change('turnsSoft', '175')
+await scoped.selectScope('global')
+assert.equal(scoped.input('turnsSoft').props.value, '150', 'global form starts from its own values')
+await scoped.change('contextSoft', '70')
+await scoped.selectScope('session')
+assert.equal(scoped.input('turnsSoft').props.value, '175', 'session draft survives switching scopes')
+assert.equal(scoped.input('contextSoft').props.value, '68')
+await scoped.change('contextSoft', '60')
+assert.equal(scopeHost.sessionWrites.length, 0, 'editing either scope does not write before Save')
+await scoped.click(scoped.button('Save thresholds'))
+assert.deepEqual(scopeHost.sessionWrites.at(-1), { id: 'session-A', action: 'set', expectedRevision: 'global-0', values: { ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))), turnsSoft: 175, contextSoft: 0.6 } })
+assert.equal(scopeHost.sessionValues.get('session-A').contextSoft, 0.6)
+assert.equal(scopeHost.value.contextSoft, 0.68, 'session save never writes the global configuration')
+assert.equal(scoped.level(), 'recommended', 'the edited session follows the saved override immediately')
+assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /This session currently uses: session override/)
+await scoped.click(scoped.button('Follow global settings…'))
+assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /Pending save: remove this session’s override/)
+assert.equal(scopeHost.sessionValues.has('session-A'), true, 'restore is staged, not an early write')
+await scoped.click(scoped.button('Cancel restore'))
+assert.equal(scopeHost.sessionValues.has('session-A'), true, 'restore can be cancelled')
+await scoped.click(scoped.button('Follow global settings…'))
+await scoped.click(scoped.button('Save: follow global'))
+assert.equal(scopeHost.sessionWrites.at(-1).action, 'clear')
+assert.equal(scopeHost.sessionValues.has('session-A'), false)
+assert.equal(scoped.level(), 'watch', 'clearing the override returns pressure to global thresholds')
+await scoped.selectScope('global')
+await scoped.change('contextSoft', '75')
+await scoped.setProps({ sessionId: 'session-B', useProjection: () => scopeHost.wire('session-B') })
+assert.equal(scoped.scope().props.value, 'session', 'switching sessions resets scope to Session before further interaction')
+assert.equal(scoped.input('contextSoft').props.value, '68', 'new Session does not inherit the prior target’s draft')
+assert.equal(scopeHost.value.contextSoft, 0.68, 'unsaved global draft was not committed by switching Sessions')
+await scoped.change('turnsSoft', '160')
+await scoped.click(scoped.button('Save thresholds'))
+assert.equal(scopeHost.sessionWrites.at(-1).id, 'session-B', 'the new session save targets its own Session ID')
+assert.equal(scopeHost.sessionValues.has('session-A'), false)
+assert.equal(scopeHost.sessionValues.has('session-B'), true)
+const sessionC = page(scopeHost, 'en', { props: { sessionId: 'session-C', useAccess: () => true, useProjection: () => scopeHost.wire('session-C') } })
+await sessionC.open()
+assert.equal(sessionC.scope().props.value, 'session')
+assert.equal(sessionC.input('turnsSoft').props.value, '150', 'another Session is isolated from B’s override')
+assert.equal(sessionC.level(), 'watch')
+for (const p of [a, b, zh, racing, ro, viewOnly, denied, noSessionAccess, sessionOnly, unavailableSession, scoped, sessionC]) p.close()
+scopeHost.listeners.clear(); scopeHost.resets.clear()
 assert.equal(host.listeners.size, 0); assert.equal(host.resets.size, 0)
-console.log('threshold client selftest: ok (isolated windows, validation, partial CAS, conflict/reload, live pressure, read-only)')
+console.log('threshold client selftest: ok (global/session scope drafts, save/restore, cross-session isolation, validation, CAS/conflict, live pressure, ACL fallback)')

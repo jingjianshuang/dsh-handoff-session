@@ -14,7 +14,7 @@ DeepSeek Harness 的 Host + Client 插件：在长会话开始“降智”前，
 
 新会话不会看到旧对话，所以工具参数里的 `summary` 和 `nextPrompt` 必须是自包含的。
 
-> **fork 版本说明**：本分支在上游 0.9.4 基础上保留了可视化阈值设置。它不是 npm 官方发布包；包名、版本号相同，不代表 npm 包含本分支的附加功能。体验阈值设置请使用本 fork 的源码目录，按下方「本地试装与回退」操作。
+> **fork 版本说明**：本分支在上游 0.9.4 基础上提供可视化阈值设置，并可选择「仅本会话 / 全局」编辑范围。它不是 npm 官方发布包；包名、版本号相同，不代表 npm 包含本分支的附加功能。体验阈值设置请使用本 fork 的源码目录，按下方「本地试装与回退」操作。
 
 ## 安装
 
@@ -36,9 +36,9 @@ dsh plugin add dsh-handoff-session
 
 3. 在**测试窗口**选「插件 → 添加插件」，填当前仓库的绝对路径，安装后选「立即启用」。若管理器提示需重启，仅重启该测试 profile，再刷新页面。打开「会话交接 → 阈值设置」；全新 profile 使用插件默认值，不会自动复制日常 profile 的个人阈值。
 4. **切换已有安装的来源**：这影响该 profile 的全部会话。先记录原插件来源和九项实际值，若改过已安装包内的 patch，另备份修改过的包。管理器不允许同名包叠装时，先卸载旧包再添加目标来源；若提示正在使用，按管理器指引停用、重启该 profile 后再卸载。切换完成后刷新并核对实际值，需要时仅在新面板补回九项。此后只改阈值无需重启。
-5. **回退**：独立试装只需退出测试 profile，日常 profile 无需回退。在确实替换过的 profile 里，若也要还原阈值，先用新面板还原记录的值并保存。再卸载本地包、添加原来的确切来源（如 npm 的 `dsh-handoff-session@0.9.3`，或备份的定制目录），启用、重启并刷新。换回旧代码本身**不会撤销**保存在 profile 中的阈值，不要用旧 YAML 覆盖整个 profile。
+5. **回退**：独立试装只需退出测试 profile，日常 profile 无需回退。在确实替换过的 profile 里，若也要还原阈值，先用新面板还原记录的值并保存。再卸载本地包、添加原来的确切来源（如 npm 的 `dsh-handoff-session@0.9.3`，或备份的定制目录），启用、重启并刷新。本会话覆盖另存在 Host 持久存储中；回退前若要清除，请在对应会话选择「恢复跟随全局」并保存。换回旧代码本身**不会撤销**全局阈值或清除会话覆盖，不要用旧 YAML 覆盖整个 profile。
 
-> Host 提供压力投影、提示和工具。Client 在输入框下方读取投影；阈值编辑另走 DSH 的设置接口。
+> Host 提供压力投影、提示和工具。Client 在输入框下方读取投影；全局阈值编辑走 DSH 设置接口，本会话阈值编辑走带会话权限检查的 Host 命令与持久存储。
 >
 > 刷新请在 DeepSeek Harness 桌面窗口里做（Ctrl+R），或使用 `dsh web` 打印的带 token 地址。直接打开裸的 `http://127.0.0.1:<port>` 会返回 401 `dsh web authentication required`，这不是插件的问题。
 
@@ -117,10 +117,13 @@ node market/prep-catalog-entry.mjs --owner <你的 GitHub 用户名>
 
 基础值来自 bundle patch；已有 `session-handoff` 配置继续使用下表中的键，无需迁移。**阈值的日常修改请用面板**，不用改包内 YAML，也不用停用插件。
 
-- 打开输入框下方的「会话交接 → 阈值设置」。表单读取当前 profile 实际生效值；默认显示三项「建议」，展开「高级」可编辑对应的「观察」与「紧急」。
+- 打开输入框下方的「会话交接 → 阈值设置」。默认编辑「仅本会话」；可切换到「全局」。默认显示三项「建议」，展开「高级」可编辑对应的「观察」与「紧急」。表单显示所选范围的已保存值，面板另标明**本会话实际生效来源**。
+- **仅本会话**：新会话默认跟随全局。保存本会话阈值后，会将九项值作为一套独立设置，按稳定的会话 ID 持久保存；只影响这个会话，即使它之后切换工作区仍保留，后续全局修改也不会改变它。适合不同工作区、不同中转模型的会话采用不同阈值。它不按工作区或模型自动套用，也不会自动带到交接后新建的会话或分叉会话。
+- **全局**：继续沿用已有 `session-handoff` 九项配置键，影响当前 profile 中所有跟随全局的会话。有独立设置的会话继续使用自己的值。编辑全局时，当前会话的压力显示仍按它实际生效的值计算。
+- **恢复跟随全局**：在本会话范围选择此操作，再点「保存」，才会清除本会话的独立设置并使用届时最新的全局值。只切换范围、展开高级或关闭面板都不会写入；两个范围分别保留未保存草稿。
 - 轮数、步数用非负安全整数；上下文填 0 到 100 的百分数（`85` 存为 `0.85`）。每组都须满足「观察 ≤ 建议 ≤ 紧急」，允许相等，同时命中时取更紧急的等级。错误直接显示在字段旁，不会替你改数。
-- 只有点「保存」才会写入。客户端只提交改动的键，随同打开草稿时的版本，一次交给 DSH 的 `settings.update`。其他配置不变。保存成功后，已打开的面板会更新，下次模型请求按新阈值计算；不依赖浏览器存储，重启仍有效。
-- 保存失败或另一窗口先保存时，保留当前草稿并说明原因，不会自动覆盖。冲突时先记下仍想保留的输入，再选择放弃草稿并读取最新值，核对后重新编辑。若 profile 不可写、服务不可用或该条目不能由 DSH 设置管理，面板提示原因，不会退回到写文件。
+- 只有点「保存」才会写入。全局修改继续由 DSH 的 `settings.update` 一次保存改动的键；本会话修改由 Host 通过 DSH 的持久存储保存，不写浏览器存储，也不让浏览器直接写 YAML。两种保存都校验草稿的版本。保存成功后，已打开面板更新，下次模型请求按本会话实际生效阈值计算；刷新和重启后仍有效。
+- 保存失败或另一窗口先保存时，保留当前草稿并说明原因，不会自动覆盖。冲突时先记下仍想保留的输入，再选择放弃该范围草稿并读取最新值，核对后重新编辑。若存储或设置服务不可用、profile 不可写，面板提示原因，不会宣称已保存。
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
@@ -174,9 +177,9 @@ node market/prep-catalog-entry.mjs --owner <你的 GitHub 用户名>
 
 ## 兼容性
 
-- `package.json` 声明 `engines.dsh: ">=0.2.0-rc.2 <0.3.0-0"`、`engines.node: ">=20"`；上游 0.9.4 记录的桌面验证版本为 `0.2.2-rc.5`（此前也验证过 `0.2.1-rc.3`）；本分支的阈值设置在 `0.2.2-rc.5` 的真实 Host 和隔离 profile 上验证，合并后的桌面布局仍需另行验收。DSH 1.0 或 0.3 起属于未验证区间，市场安装时会被 `engines.dsh` 拦下，而不是装上去再炸宿主。
-- 插件激活只硬依赖 `tools` 与 `systemPrompt` 两个服务；其余服务（`sessionProjections` / `sessionController` / `sessionQuery` / `sessionPersistence` / `subagents` / `workspaceRegistry` / `agentPresets`）都是可选解析（`ctx.get()` 优先，取不到再回落到同名属性）。
-- 可选服务缺失时的降级行为：没有 `sessionProjections` → 压力投影不注册，面板与 `<session-pressure>` 保持空，Host 日志有一条 warning，不影响其它插件；没有 `subagents` → 交接照常，文档里不出现子智能体小节；没有 `sessionQuery` / `sessionPersistence` → 复用判定退到 `resolveAgent()`，再不行按“耐久性未验证”允许复用；没有 `agentPresets` → 面板隐藏“下个会话模式”，交接仍可用。
+- `package.json` 声明 `engines.dsh: ">=0.2.0-rc.2 <0.3.0-0"`、`engines.node: ">=20"`；上游 0.9.4 记录的桌面验证版本为 `0.2.2-rc.5`（此前也验证过 `0.2.1-rc.3`）；本分支的阈值设置已在 `0.2.2-rc.5` 的真实 Host 和隔离 profile 上验证，会话范围的桌面布局与权限路径仍需人工验收。DSH 1.0 或 0.3 起属于未验证区间，市场安装时会被 `engines.dsh` 拦下，而不是装上去再炸宿主。
+- 原有交接功能的 Host 硬依赖为 `tools` 与 `systemPrompt`。本会话阈值编辑还需要 DSH 的 `commands`、`storageDomain`（JSON 后端可用）和当前会话的 `commands/execute` 权限；缺少会话命令权限时只隐藏本会话范围，存储不可用时该范围会显示原因并禁用。不会回退为浏览器存储或无冲突保护的写入。若 DSH 未提供命令注册/执行服务，会话保存会显示失败而不声称成功。全局编辑另要求 `settings.describe/update` 权限。`sessionProjections` / `sessionController` / `sessionQuery` / `sessionPersistence` / `subagents` / `workspaceRegistry` / `agentPresets` 仍按原来的可选服务方式解析（`ctx.get()` 优先，取不到再回落到同名属性）。
+- 可选服务缺失时的降级行为：没有 `sessionProjections` → 压力投影不注册，面板与 `<session-pressure>` 保持空，Host 日志有一条 warning，不影响其它插件；没有 `subagents` → 交接照常，文档里不出现子智能体小节；没有 `sessionQuery` / `sessionPersistence` → 复用判定退到 `resolveAgent()`，再不行按“耐久性未验证”允许复用；没有 `agentPresets` → 面板隐藏“下个会话模式”，交接仍可用。会话阈值存储未打开时只关闭会话范围，不影响全局设置或手动交接。
 - 唯一硬失败是 `sessionController`（`create` / `prompt`）：没有它就无法开新会话，工具会直接报错并说明“这个 DSH 版本还没被支持”，且在任何写盘之前失败，不会留下半份交接文档。
 - Client 半只硬依赖 `slots`；`conversation.composer.dock` 槽不存在时状态栏不显示，Host 侧交接仍然可用。
 - 报兼容问题时请附上 DSH 版本（桌面版看 `关于`，或读 `%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json` 里的 `desktopVersion`）和插件版本。
@@ -191,7 +194,7 @@ npm test
 npm run test:runtime
 ```
 
-`npm test` 包括原有 Host / Client 回归、双窗口面板交互测试，以及 0.9.4 的嵌套工作区优先匹配、路径大小写/分隔符、工作区成员校验与拒绝复用孤立会话的回归。压力投影另有无损 JSON 往返断言，真实 Host 测试还使用 rc.5 的 Remote JSON 校验器检查完整投影，防止不可序列化字段使会话加载失败。`test:runtime` 必须在能访问 DSH **0.2.2-rc.5** 的环境里运行：`DSH_INSTALL_DIR` 指向该版本的 `@deepseek-ai/dsh` 包目录；若位于 Desktop 的 `app.asar`，`DSH_NODE_EXECUTABLE` 指向 Desktop 的 Electron 可执行文件。DSH 启动的 shell 通常已设置这两项。测试建立临时 profile，运行真实的设置控制器、配置校验、投影、请求上下文刷新，再用第二个进程验证重启；不调用模型，不安装到日常 profile。交互测试不代替真实桌面布局验收。
+`npm test` 包括原有 Host / Client 回归、双窗口阈值表单、编辑范围切换、会话隔离和权限测试，也保留 0.9.4 的嵌套工作区优先匹配、路径大小写/分隔符、工作区成员校验与拒绝复用孤立会话的回归。`test:runtime` 包括全局设置与多会话范围两项真实 Host 测试，需在能访问 DSH **0.2.2-rc.5** 的环境里运行：`DSH_INSTALL_DIR` 指向该版本的 `@deepseek-ai/dsh` 包目录；若位于 Desktop 的 `app.asar`，`DSH_NODE_EXECUTABLE` 指向 Desktop 的 Electron 可执行文件。DSH 启动的 shell 通常已设置这两项。测试建立临时 profile，运行真实的设置控制器、配置校验、投影、请求上下文刷新，再用第二个进程验证重启；不调用模型，不安装到日常 profile。两项真实 Host 测试还用该版本实际的 `isRemoteJsonValue` 校验器检查完整投影，防止残留 `undefined` 等非无损 JSON 字段导致 `api-session/added` 转发失败、切换会话显示不可用；另有 JSON 往返回归测试。交互测试不代替真实桌面布局验收或完整浏览器会话恢复验收。
 
 ## 原版本的验证记录
 - `node --check index.js` 通过，`node selftest.mjs` 输出 `selftest: ok`。

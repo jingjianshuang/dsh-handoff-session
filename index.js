@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
+import { createSessionThresholds, isThresholdMutation, THRESHOLD_COMMAND } from './session-thresholds.js'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
 const TOOL_NAME = 'session_handoff'
@@ -1302,7 +1303,7 @@ async function listAgentPresets(ctx) {
 }
 
 /** Register the pressure projection. */
-function registerProjection(ctx, options, getThresholds, getPresets) {
+function registerProjection(ctx, options, sessionThresholds, getPresets) {
   const projections = serviceOf(ctx, 'sessionProjections')
   if (projections === undefined || typeof projections.register !== 'function') {
     ctx.logger?.warn?.('session-handoff: this DSH build exposes no sessionProjections service; pressure metrics and the panel status stay empty until it returns')
@@ -1310,15 +1311,18 @@ function registerProjection(ctx, options, getThresholds, getPresets) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 3,
+    stateVersion: 4,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
       view: (state) => {
-        const config = getThresholds()
+        const scope = sessionThresholds.describe(state)
+        const config = scope.effective
         const assessment = assess(state, config)
         return {
           settingsNs: ctx.fiber?.entry?.options?.id ?? null,
+          sessionId: scope.sessionId,
+          sessionThresholds: scope,
           turn: state.turn,
           step: state.step,
           contextWindow: state.contextWindow,
@@ -1363,7 +1367,9 @@ function registerProjection(ctx, options, getThresholds, getPresets) {
         }
       },
     },
-    init: () => ({
+    init: (header) => ({
+      sessionId: header?.id ?? null,
+      cwd: header?.cwd ?? null,
       turn: 0,
       step: 0,
       contextWindow: 0,
@@ -1414,7 +1420,12 @@ function registerProjection(ctx, options, getThresholds, getPresets) {
             handoffPending: [...pending.filter((id) => id !== callId), callId].slice(-8),
           }
         }
+        case 'command/done':
+          // Runtime-owned command settlement is the invalidation pulse. The
+          // resolver reads durable sidecar state; no custom Session event exists.
+          return isThresholdMutation(event.data) ? { ...state } : state
         case 'tool/result': {
+          if (event.data?.meta?.sessionThresholdMutation === true) return { ...state }
           const callId = String(event.data?.message?.toolCallId ?? event.data?.callId ?? '')
           const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
           if (!pending.includes(callId)) return state
@@ -1444,13 +1455,13 @@ export const inject = ['tools', 'systemPrompt']
 /** Activate the bundle. */
 export async function apply(ctx, rawConfig) {
   const config = normalizeOptions(rawConfig)
-  const getThresholds = () => readThresholds(rawConfig)
+  const sessionThresholds = await createSessionThresholds(ctx, () => readThresholds(rawConfig))
   const completed = new Map()
   const inFlight = new Map()
   let presets = []
   let handle, legacyDispose
   try {
-    const registration = registerProjection(ctx, config, getThresholds, () => presets)
+    const registration = registerProjection(ctx, config, sessionThresholds, () => presets)
     if (typeof registration?.then === 'function') handle = await registration // owned by this fiber
     else if (typeof registration === 'function') legacyDispose = registration
   } catch (error) {
@@ -1508,11 +1519,29 @@ export async function apply(ctx, rawConfig) {
           return ''
         }
         if (state === undefined) return ''
-        const thresholds = getThresholds()
+        const thresholds = sessionThresholds.thresholds(agent.session)
         return pressureText(state, assess(state, thresholds), thresholds)
       },
     }))
     install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, config, completed, inFlight, stateOf)))
+    const commands = serviceOf(ctx, 'commands')
+    if (commands !== undefined && typeof commands.register === 'function') {
+      install('the threshold settings command', () => commands.register({
+        name: THRESHOLD_COMMAND,
+        description: 'Inspect, set, or clear this Session\'s handoff thresholds. Pass JSON with action describe|set|clear, expectedRevision for writes, and all nine values for set.',
+        handler: async invocation => {
+          let input
+          try { input = JSON.parse(invocation.rawInput || '') } catch {
+            return { kind: 'error', text: 'Expected a JSON payload for session handoff thresholds.' }
+          }
+          const result = await sessionThresholds.execute(invocation.agent, input)
+          return { kind: result.ok ? 'success' : 'error', text: JSON.stringify(result) }
+        },
+      }))
+    } else {
+      ctx.logger?.warn?.('session-handoff: command registry is unavailable; session threshold UI is disabled')
+    }
+    install('session threshold storage cleanup', () => () => { void sessionThresholds.close() })
     return () => {
       stopped = true
       if (presetTimer !== undefined) clearTimeout(presetTimer)

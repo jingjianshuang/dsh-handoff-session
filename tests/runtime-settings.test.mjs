@@ -9,9 +9,8 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const fixture = fileURLToPath(new URL('./fixtures/settings-host.cjs', import.meta.url))
-
-test('rc.5 profile settings persist, reject stale saves, and drive the next request and projection', () => {
+function runIsolatedPhases(fixtureName, phases) {
+  const fixture = fileURLToPath(new URL(`./fixtures/${fixtureName}`, import.meta.url))
   assert.ok(process.env.DSH_INSTALL_DIR, 'Set DSH_INSTALL_DIR to the installed @deepseek-ai/dsh directory')
   const anchor = resolve(process.env.DSH_INSTALL_DIR, 'package.json')
   const executable = process.env.DSH_NODE_EXECUTABLE || process.execPath
@@ -30,7 +29,7 @@ test('rc.5 profile settings persist, reject stale saves, and drive the next requ
       HOME: temp, USERPROFILE: temp, APPDATA: temp, LOCALAPPDATA: temp,
       TMPDIR: join(temp, 'tmp'), TMP: join(temp, 'tmp'), TEMP: join(temp, 'tmp'),
     }
-    for (const phase of ['save', 'restart']) {
+    for (const phase of phases) {
       const run = spawnSync(executable, ['--expose-internals', fixture, phase], {
         cwd, env, encoding: 'utf8', timeout: 90_000, windowsHide: true,
       })
@@ -41,4 +40,12 @@ test('rc.5 profile settings persist, reject stale saves, and drive the next requ
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
+}
+
+test('rc.5 profile settings persist, reject stale saves, and drive the next request and projection', () => {
+  runIsolatedPhases('settings-host.cjs', ['save', 'restart'])
+})
+
+test('rc.5 session threshold scope isolates two sessions, rejects stale windows and ABA, and survives process restart', () => {
+  runIsolatedPhases('session-settings-host.cjs', ['scope-save', 'scope-restart', 'scope-restart-cleared'])
 })

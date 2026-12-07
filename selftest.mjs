@@ -126,7 +126,7 @@ const ctx = {
   },
   tools: {
     register(definition) {
-      tool = definition
+      if (definition.name === 'session_handoff') tool = definition
       return () => {}
     },
   },
@@ -212,6 +212,11 @@ assert.deepEqual(tool.output.presentationMeta({}, { newSessionId: 'new-session-1
 
 // Fold a few durable events through the projection.
 let folded = projection.init(session.header, 0)
+// Remote session-added/resume messages require lossless JSON, not just a
+// successful stringify (which silently drops object properties set to undefined).
+const initialWire = projection.wire.view(folded)
+assert.deepEqual(JSON.parse(JSON.stringify(initialWire)), initialWire,
+  'pressure projection must round-trip through JSON without dropping fields')
 folded = projection.apply(folded, { type: 'turn/start', data: { turn: 1 } })
 folded = projection.apply(folded, { type: 'step/start', data: { turn: 1, step: 1 } })
 folded = projection.apply(folded, { type: 'step/start', data: { turn: 1, step: 2 } })
@@ -545,7 +550,7 @@ for (const alternatePath of [false, true]) {
     },
     tools: {
       register(definition) {
-        compatTool = definition
+        if (definition.name === 'session_handoff') compatTool = definition
         return () => {}
       },
     },

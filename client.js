@@ -60,6 +60,25 @@ window.__ModuleLoader__.load({
         thresholdSoft: '建议',
         thresholdUrgent: '紧急',
         thresholdAdvanced: '高级设置',
+        thresholdScope: '编辑范围',
+        thresholdScopeSession: '仅本会话',
+        thresholdScopeGlobal: '全局',
+        thresholdScopeHint: '切换范围只切换编辑对象；各范围的草稿会保留，保存后才生效。',
+        thresholdSessionUnavailable: '本会话阈值范围当前不可用；全局设置仍可用。',
+        thresholdSessionNoPermission: '当前会话没有阈值命令权限；仍可编辑全局设置。',
+        thresholdSessionStorageUnavailable: '本会话阈值存储不可用',
+        thresholdGlobalUnavailable: '当前没有全局设置读取权限；仍可编辑本会话阈值。',
+        thresholdSessionHint: '覆盖仅绑定当前会话 ID；后续全局更改不会影响它，交接或分叉出的新会话不会自动继承，需在新会话重新设置。',
+        thresholdGlobalHint: '全局保存会影响所有跟随全局的会话。',
+        thresholdSourceSession: '本会话当前使用：本会话覆盖。',
+        thresholdSourceGlobal: '本会话当前使用：跟随全局。',
+        thresholdGlobalCovered: '本会话仍使用自己的覆盖值；全局保存不会改变本会话的压力状态。',
+        thresholdRestore: '恢复跟随全局…',
+        thresholdRestoreCancel: '取消恢复',
+        thresholdRestorePending: '待保存：移除本会话覆盖并跟随最新全局值。保存前仍使用当前阈值；取消可保留原草稿。',
+        thresholdRestoreSave: '保存：跟随全局',
+        thresholdRestored: '已恢复跟随全局。',
+        thresholdOtherDraft: '另一范围有未保存草稿。切换回去可继续编辑。',
         thresholdSave: '保存阈值',
         thresholdSaving: '正在保存…',
         thresholdSaved: '阈值已保存',
@@ -132,6 +151,25 @@ window.__ModuleLoader__.load({
         thresholdSoft: 'Recommended',
         thresholdUrgent: 'Urgent',
         thresholdAdvanced: 'Advanced',
+        thresholdScope: 'Edit scope',
+        thresholdScopeSession: 'This session only',
+        thresholdScopeGlobal: 'Global',
+        thresholdScopeHint: 'Switching scope only changes what you edit. Each scope keeps its draft until you save.',
+        thresholdSessionUnavailable: 'Session threshold data is unavailable; global settings remain editable.',
+        thresholdSessionNoPermission: 'This Session does not have threshold command permission; global settings remain editable.',
+        thresholdSessionStorageUnavailable: 'Session threshold storage is unavailable',
+        thresholdGlobalUnavailable: 'Global settings cannot be read here; this Session’s thresholds remain editable.',
+        thresholdSessionHint: 'The override is bound only to this Session ID and is unaffected by later global changes. Handoff and forked Sessions do not inherit it; set thresholds again in the new Session.',
+        thresholdGlobalHint: 'Global saves affect every session that follows global settings.',
+        thresholdSourceSession: 'This session currently uses: session override.',
+        thresholdSourceGlobal: 'This session currently uses: global settings.',
+        thresholdGlobalCovered: 'This session still uses its override. A global save will not change its pressure status.',
+        thresholdRestore: 'Follow global settings…',
+        thresholdRestoreCancel: 'Cancel restore',
+        thresholdRestorePending: 'Pending save: remove this session’s override and follow the latest global settings. Current thresholds remain active until saved; cancel keeps your draft.',
+        thresholdRestoreSave: 'Save: follow global',
+        thresholdRestored: 'This session now follows global settings.',
+        thresholdOtherDraft: 'The other scope has an unsaved draft. Switch back to continue editing.',
         thresholdSave: 'Save thresholds',
         thresholdSaving: 'Saving…',
         thresholdSaved: 'Thresholds saved.',
@@ -279,6 +317,18 @@ window.__ModuleLoader__.load({
         }
       }
       return { revision: row.revision, values }
+    }
+
+    const sessionTarget = (ns, sessionId) => JSON.stringify([ns, sessionId])
+
+    function sessionThresholdRow(descriptor, target) {
+      const [ns, sessionId] = JSON.parse(target)
+      if (descriptor?.version !== 1 || descriptor.available !== true || descriptor.ns !== ns || descriptor.sessionId !== sessionId ||
+          !['global', 'session'].includes(descriptor.source) || typeof descriptor.revision !== 'string' || !descriptor.revision) {
+        throw new Error(typeof descriptor?.reason === 'string' ? descriptor.reason : 'session thresholds unavailable')
+      }
+      const row = thresholdRow({ ns, revision: 0, value: descriptor.effective }, ns)
+      return { ...row, ns: target, settingsNs: ns, sessionId, source: descriptor.source, revision: descriptor.revision }
     }
 
     function thresholdForm(base, edits) {
@@ -475,29 +525,147 @@ window.__ModuleLoader__.load({
       return { cached: ns => latest.get(ns), read, update, subscribe }
     }
 
+    // Session revisions are opaque CAS tokens. Order replies by request and
+    // connection generation, never by comparing token strings.
+    function createSessionThresholdAccess(ctx) {
+      const latest = new Map(), listeners = new Map(), requests = new Map()
+      let epoch = 0, offChange
+      const controller = () => serviceOf(ctx, 'remote.commands') ?? serviceOf(ctx, 'remote')?.commands
+      function state(target) {
+        if (!requests.has(target)) requests.set(target, { generation: 0, seq: 0, accepted: 0 })
+        return requests.get(target)
+      }
+      function accept(target, row, started) {
+        if (started !== epoch) throw new Error('connection reset')
+        const next = { ...row, writable: typeof controller()?.execute === 'function', epoch }
+        latest.set(target, next)
+        for (const listener of listeners.get(target) ?? []) listener(next)
+        return next
+      }
+      function refresh(target) {
+        if (listeners.has(target)) void read(target).catch(() => {})
+      }
+      function watchChanges() {
+        if (offChange) return
+        try {
+          offChange = serviceOf(ctx, 'remote')?.$on?.('settings/document-updated', ns => {
+            for (const target of listeners.keys()) if (JSON.parse(target)[0] === ns) refresh(target)
+          })
+        } catch {}
+      }
+      async function invoke(target, payload) {
+        const [, sessionId] = JSON.parse(target)
+        const response = await controller()?.execute?.(sessionId, `/session-handoff-thresholds ${JSON.stringify(payload)}`, [])
+        if (response?.ok !== true) throw response?.error ?? new Error('session thresholds unavailable')
+        const reply = response.value
+        let data
+        try { data = JSON.parse(reply?.result?.text) } catch { throw new Error('session thresholds unavailable') }
+        if (reply.result.kind !== 'success' || data?.ok !== true) {
+          const error = new Error(typeof data?.message === 'string' ? safeDiagnostic(data.message) : 'session thresholds unavailable')
+          error.code = `session-thresholds/${data?.code ?? 'unavailable'}`
+          throw error
+        }
+        return sessionThresholdRow(data, target)
+      }
+      async function read(target) {
+        watchChanges()
+        const started = epoch, pending = state(target), generation = pending.generation, seq = ++pending.seq
+        const row = await invoke(target, { action: 'describe' })
+        if (started !== epoch) throw new Error('connection reset')
+        if (generation !== pending.generation || seq < pending.accepted) {
+          if (latest.has(target)) return latest.get(target)
+          throw new Error('superseded threshold response')
+        }
+        pending.accepted = seq
+        return accept(target, row, started)
+      }
+      async function write(target, payload) {
+        const started = epoch, pending = state(target)
+        pending.generation++
+        try {
+          const row = await invoke(target, payload)
+          pending.generation++
+          return accept(target, row, started)
+        } catch (error) { pending.generation++; throw error }
+      }
+      function subscribe(target, listener) {
+        const set = listeners.get(target) ?? new Set()
+        listeners.set(target, set); set.add(listener)
+        return () => { set.delete(listener); if (!set.size) listeners.delete(target) }
+      }
+      ctx.effect(() => {
+        watchChanges()
+        let offReset
+        try {
+          offReset = ctx.on?.('connection/reset', () => {
+            epoch++; latest.clear(); requests.clear()
+            offChange?.(); offChange = undefined; watchChanges()
+            for (const [target, set] of listeners) {
+              for (const listener of set) listener(null)
+              refresh(target)
+            }
+          })
+        } catch {}
+        return () => { offChange?.(); offReset?.() }
+      }, 'session-handoff session threshold invalidations')
+      return { cached: target => latest.get(target), read, refresh, subscribe,
+        update: (target, patch, revision, base) => write(target, { action: 'set', expectedRevision: revision, values: { ...base.values, ...patch } }),
+        clear: (target, revision) => write(target, { action: 'clear', expectedRevision: revision }),
+      }
+    }
+
     const cleanEditor = (base = null) => ({ base, edits: {}, note: '', detail: '', loading: false, saving: false })
     const sameVersion = (a, b) => !!a && !!b && a.epoch === b.epoch && a.revision === b.revision
     const errorDetail = e => typeof e?.message === 'string' ? e.message.replace(/\s+/g, ' ').trim().slice(0, 240) : ''
+    // Host diagnostics are useful for storage failures, but must not leak a
+    // machine-specific absolute path or control characters into the UI.
+    function safeDiagnostic(value) {
+      const backslash = String.fromCharCode(92)
+      let text = ''
+      for (const character of String(value ?? '')) {
+        const code = character.charCodeAt(0)
+        text += code < 32 || code === 127 ? ' ' : character
+      }
+      const drivePath = text.search(/[A-Z]:[/\\]/i)
+      const slashPath = text.indexOf('/')
+      const backslashPath = text.indexOf(backslash)
+      const starts = [drivePath, slashPath, backslashPath].filter(index => index >= 0)
+      if (starts.length) text = text.slice(0, Math.min(...starts)) + '[path]'
+      while (text.includes('  ')) text = text.replace('  ', ' ')
+      return text.trim().slice(0, 180)
+    }
 
     function useThresholdEditor(io, ns, open, canUpdate) {
       const [live, setLive] = React.useState(null)
-      const [editor, setEditor] = React.useState(null)
+      // Keep drafts by target: changing scope or session never rebases a draft
+      // or lets the previous target's controls write into the new session.
+      const [editors, setEditors] = React.useState(new Map())
       const actions = React.useRef(null)
+      const editor = editors.get(ns) ?? null
+      const hasDraft = value => !!value && (value.clear || Object.keys(value.edits).length !== 0)
+      function setEditor(update) {
+        setEditors(previous => {
+          const old = previous.get(ns) ?? null
+          const next = typeof update === 'function' ? update(old) : update
+          if (next === old) return previous
+          return new Map(previous).set(ns, next)
+        })
+      }
       React.useEffect(() => {
         setLive(io.cached(ns) ?? null)
-        setEditor(null)
+        setEditor(old => old?.loading || old?.saving ? { ...old, loading: false, saving: false } : old)
         if (!ns) return undefined
         let alive = true, reading = false, saving = false, generation = 0
         const off = io.subscribe(ns, (next) => {
           setLive(next)
           if (!next) {
-            // Ignore in-flight work from the previous connection. Preserve any
-            // draft, but never let it inherit a restarted Host's revision.
+            // A connection reset invalidates every old CAS token. Preserve all
+            // edits and pending clear operations until a successful reload.
             generation++; reading = saving = false
-            setEditor(old => old && Object.keys(old.edits).length
+            setEditor(old => hasDraft(old)
               ? { ...old, loading: false, saving: false, note: '', detail: '' } : cleanEditor())
           } else {
-            setEditor(old => old && !old.loading && !old.saving && !Object.keys(old.edits).length
+            setEditor(old => old && !old.loading && !old.saving && !hasDraft(old)
               ? { ...cleanEditor(next), note: sameVersion(old.base, next) ? old.note : '' } : old)
           }
         })
@@ -509,44 +677,44 @@ window.__ModuleLoader__.load({
           setEditor(old => ({ ...(old ?? cleanEditor()), loading: true }))
           try {
             const next = await io.read(ns)
-            if (alive && started === generation) setEditor(old => !discard && Object.keys(old.edits).length
+            if (alive && started === generation) setEditor(old => !discard && hasDraft(old)
               ? { ...old, loading: false } : cleanEditor(next))
           } catch (error) {
             if (alive && started === generation) setEditor(old => ({ ...old, loading: false,
               note: old.base ? 'thresholdReloadFailed' : 'thresholdUnavailable', detail: errorDetail(error) }))
           } finally { if (started === generation) reading = false }
         }
-        async function save(base, patch) {
+        async function save(base, patch, clear) {
           const current = io.cached(ns)
           if (saving || reading || !current?.writable || !sameVersion(base, current)) return
           const started = generation
           saving = true
           setEditor(old => ({ ...old, saving: true, note: '', detail: '' }))
           try {
-            const next = await io.update(ns, patch, base.revision)
-            if (alive && started === generation) setEditor({ ...cleanEditor(next), note: 'thresholdSaved' })
+            const next = clear ? await io.clear(ns, base.revision) : await io.update(ns, patch, base.revision, base)
+            if (alive && started === generation) setEditor({ ...cleanEditor(next), note: clear ? 'thresholdRestored' : 'thresholdSaved' })
           } catch (error) {
             if (!alive || started !== generation) return
-            const note = error?.code === 'settings/conflict' ? 'thresholdConflict' : 'thresholdFailed'
+            const note = typeof error?.code === 'string' && error.code.endsWith('/conflict') ? 'thresholdConflict' : 'thresholdFailed'
             setEditor(old => ({ ...old, saving: false, note, conflict: note === 'thresholdConflict', detail: errorDetail(error) }))
             if (note === 'thresholdConflict') void io.read(ns).catch(() => {})
           } finally { if (started === generation) saving = false }
         }
-        actions.current = { reload, save }
+        actions.current = { ns, reload, save }
         return () => { alive = false; actions.current = null; off() }
       }, [io, ns])
-      // Collapsing the editor or popover never cancels a save or discards
-      // the original version of an edited form. Only Reload may replace it.
+      // Collapsing the editor or popover never discards the original version
+      // of an edited form. Only a successful explicit Reload may replace it.
       React.useEffect(() => {
-        if (open) void actions.current?.reload()
+        if (open && actions.current?.ns === ns) void actions.current.reload()
       }, [io, ns, open])
-      const base = editor?.base?.ns === ns ? editor?.base : null
+      const base = editor?.base?.ns === ns ? editor.base : null
       const edits = editor?.edits ?? {}
       const form = thresholdForm(base, edits)
-      const dirty = Object.keys(edits).length !== 0
+      const dirty = !!hasDraft(editor)
       function change(key, value) {
         setEditor(old => {
-          if (!old?.base || old.saving || old.loading) return old
+          if (!old?.base || old.saving || old.loading || old.clear) return old
           const next = { ...old.edits, [key]: value }
           const id = METRICS.find(id => key.startsWith(id))
           if (value === thresholdText(id, old.base.values[key])) delete next[key]
@@ -558,14 +726,13 @@ window.__ModuleLoader__.load({
       const confirmed = live?.ns === ns ? live : null
       const stale = dirty && (editor.conflict || !sameVersion(base, confirmed))
       const writable = canUpdate && confirmed?.writable === true
+      const canSave = !!base && writable && !stale && (editor?.clear || !Object.keys(form.errors).length && !!Object.keys(form.patch).length)
       return {
-        ...editor, ...form, base, live: confirmed, dirty, change, writable, stale,
-        reload: () => actions.current?.reload(true),
-        save: () => {
-          if (base && writable && !stale && !Object.keys(form.errors).length && Object.keys(form.patch).length) {
-            return actions.current?.save(base, form.patch)
-          }
-        },
+        ...editor, ...form, base, live: confirmed, dirty, change, writable, stale, canSave,
+        restore: () => setEditor(old => old?.base && !old.saving && !old.loading
+          ? { ...old, clear: !old.clear, note: '', detail: '' } : old),
+        reload: () => actions.current?.ns === ns && actions.current.reload(true),
+        save: () => canSave && actions.current?.ns === ns && actions.current.save(base, form.patch, editor?.clear === true),
       }
     }
 
@@ -573,7 +740,7 @@ window.__ModuleLoader__.load({
       const [advanced, setAdvanced] = React.useState(false)
       const groupId = React.useId()
       const busy = state.saving || state.loading
-      const disabled = busy || !state.writable
+      const disabled = busy || !state.writable || state.clear
       function field(id, tier) {
         const key = id + tier, error = state.errors[key]
         const tierName = t('threshold' + tier)
@@ -591,7 +758,7 @@ window.__ModuleLoader__.load({
       }
       const notice = state.saving ? 'thresholdSaving' : state.loading ? 'thresholdLoading' :
         state.note || (state.stale ? 'thresholdStale' : !state.base ? 'thresholdUnavailable' : !state.writable ? 'thresholdReadonly' : '')
-      const hiddenErrors = !advanced && Object.keys(state.errors).some(key => !key.endsWith('Soft'))
+      const hiddenErrors = !state.clear && !advanced && Object.keys(state.errors).some(key => !key.endsWith('Soft'))
       return h('div', { className: 'dsh-handoff-threshold-editor' },
         state.base && h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': advanced,
           onClick: () => setAdvanced(!advanced) }, t('thresholdAdvanced')),
@@ -600,21 +767,28 @@ window.__ModuleLoader__.load({
             ...(advanced ? TIERS : ['Soft']).map(tier => field(id, tier))),
         )),
         hiddenErrors && h('p', { className: 'dsh-handoff-field-error' }, t('thresholdAdvancedError')),
+        state.clear && h('p', { className: 'dsh-handoff-threshold-note' }, t('thresholdRestorePending')),
         notice && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' },
           t(notice), !busy && state.detail ? ` ${state.detail}` : ''),
-        h('div', { className: 'dsh-handoff-prompt-actions' },
+        state.canRestore && h('button', { type: 'button', className: 'dsh-handoff-link dsh-handoff-threshold-restore',
+          disabled: busy || state.stale && !state.clear, onClick: state.restore },
+          t(state.clear ? 'thresholdRestoreCancel' : 'thresholdRestore')),
+        h('div', { className: 'dsh-handoff-prompt-actions dsh-handoff-threshold-actions' },
           h('button', { type: 'button', className: 'dsh-handoff-link', disabled: busy, onClick: state.reload },
             t(state.dirty ? 'thresholdDiscard' : 'thresholdReload')),
           state.base && state.writable && h('button', { type: 'button', className: 'dsh-handoff-button dsh-handoff-button-secondary',
-            disabled: busy || state.stale || !!Object.keys(state.errors).length || !Object.keys(state.patch).length,
-            onClick: state.save }, t('thresholdSave')),
+            disabled: busy || !state.canSave,
+            onClick: state.save }, t(state.clear ? 'thresholdRestoreSave' : 'thresholdSave')),
         ),
       )
     }
 
     function HandoffStrip(props) {
-      const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions, thresholdAccess } = props
-      const projection = useProjection(PROJECTION_KEY)
+      const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions, thresholdAccess, sessionThresholdAccess } = props
+      const rawProjection = useProjection(PROJECTION_KEY)
+      // A reused dock can render with the previous session's projection before
+      // its subscription catches up. Do not expose those controls or pressures.
+      const projection = rawProjection?.sessionId !== undefined && rawProjection.sessionId !== sessionId ? null : rawProjection
       const [open, setOpen] = React.useState(false)
       const [sent, setSent] = React.useState(false)
       const [preset, setPreset] = React.useState('')
@@ -622,6 +796,11 @@ window.__ModuleLoader__.load({
       const [draftPrompt, setDraftPrompt] = React.useState('')
       const [customPrompt, setCustomPrompt] = React.useState(readStoredPrompt())
       const [settingsOpen, setSettingsOpen] = React.useState(false)
+      const [scopeSelection, setScopeSelection] = React.useState(() => ({ sessionId, scope: 'session' }))
+      // A dock may be reused for another Session. Default that target back to
+      // session-only synchronously, before rendering or saving in the new one.
+      const thresholdScope = scopeSelection.sessionId === sessionId ? scopeSelection.scope : 'session'
+      React.useEffect(() => setScopeSelection({ sessionId, scope: 'session' }), [sessionId])
       const rootRef = React.useRef(null)
       const triggerRef = React.useRef(null), dialogRef = React.useRef(null), promptEditRef = React.useRef(null)
       const closePopover = React.useCallback(() => {
@@ -631,12 +810,37 @@ window.__ModuleLoader__.load({
       const settingsNs = typeof projection?.settingsNs === 'string' ? projection.settingsNs : ''
       const canRead = props.useRemoteAccess?.('settings/describe') ?? true
       const canUpdate = props.useRemoteAccess?.('settings/update') ?? true
-      const thresholds = useThresholdEditor(thresholdAccess, canRead ? settingsNs : '', open && settingsOpen, canUpdate)
+      const scoped = projection != null && Object.prototype.hasOwnProperty.call(projection, 'sessionThresholds')
+      const descriptor = projection?.sessionThresholds
+      // Retain a well-formed target even when its storage descriptor is unavailable,
+      // so the editor can show the Host's diagnostic rather than hiding the scope.
+      const sessionNs = scoped && descriptor?.version === 1 && descriptor.sessionId === sessionId &&
+        descriptor.ns === settingsNs ? sessionTarget(settingsNs, sessionId) : ''
+      const canSession = props.useAccess?.('commands/execute') === true
+      // Session scope is available only when this Session's command permission
+      // is granted. Otherwise keep global settings usable and avoid a dead-end.
+      const scope = scoped && canSession && sessionNs ? (canRead ? thresholdScope : 'session') : 'global'
+      const globalThresholds = useThresholdEditor(thresholdAccess, canRead ? settingsNs : '', open && settingsOpen && scope === 'global', canUpdate)
+      const sessionThresholds = useThresholdEditor(sessionThresholdAccess, canSession ? sessionNs : '', open && settingsOpen && scope === 'session', canSession)
+      const thresholds = scope === 'session' ? sessionThresholds : globalThresholds
+      const otherDraft = scope === 'session' ? globalThresholds.dirty : sessionThresholds.dirty
+      React.useEffect(() => {
+        // Projection revisions invalidate another window's opaque CAS token.
+        // A read preserves drafts, including a staged clear.
+        if (sessionNs && canSession && sessionThresholdAccess.cached(sessionNs)) sessionThresholdAccess.refresh(sessionNs)
+      }, [sessionNs, canSession, sessionThresholdAccess, descriptor?.revision])
+      let projectedThresholds = null
+      if (sessionNs) {
+        try { projectedThresholds = sessionThresholdRow(descriptor, sessionNs) } catch {}
+      }
+      const sessionLive = sessionThresholds.live ?? projectedThresholds
+      const source = sessionLive?.source ?? descriptor?.source
+      const editorState = { ...thresholds, canRestore: scope === 'session' && source === 'session' && thresholds.writable }
       React.useEffect(() => {
         if (open) dialogRef.current?.focus({ preventScroll: true })
         else setSettingsOpen(false)
       }, [open])
-      const view = withThresholds(projection, thresholds.live)
+      const view = withThresholds(projection, sessionLive ?? globalThresholds.live)
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -850,10 +1054,27 @@ window.__ModuleLoader__.load({
                 h(MetricBar, { key: metric.id, id: metric.id, metric, view, t }),
               ),
             ),
-            canRead && settingsNs && h('section', { className: 'dsh-handoff-thresholds' },
+            settingsNs && (canRead || scoped && canSession && sessionNs) && h('section', { className: 'dsh-handoff-thresholds' },
               h('button', { type: 'button', className: 'dsh-handoff-threshold-toggle', 'aria-expanded': settingsOpen,
                 onClick: () => setSettingsOpen(!settingsOpen) }, t('thresholdTitle')),
-              settingsOpen && h(ThresholdEditor, { state: thresholds, t }),
+              settingsOpen && scoped && canSession && sessionNs && h('div', { className: 'dsh-handoff-threshold-scope-controls' },
+                h('label', { className: 'dsh-handoff-threshold-scope' }, t('thresholdScope'),
+                  h('select', { name: 'thresholdScope', value: scope, onChange: event => setScopeSelection({ sessionId, scope: event.target.value }) },
+                    h('option', { value: 'session' }, t('thresholdScopeSession')),
+                    canRead && h('option', { value: 'global' }, t('thresholdScopeGlobal')))),
+                h('p', { className: 'dsh-handoff-threshold-note' }, t('thresholdScopeHint')),
+                !canRead && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' }, t('thresholdGlobalUnavailable')),
+                h('p', { className: 'dsh-handoff-threshold-source' },
+                  source === 'session' ? t('thresholdSourceSession') : source === 'global' ? t('thresholdSourceGlobal') : t('thresholdUnavailable')),
+                h('p', { className: 'dsh-handoff-threshold-note' }, t(scope === 'session' ? 'thresholdSessionHint' : 'thresholdGlobalHint')),
+                scope === 'global' && source === 'session' && h('p', { className: 'dsh-handoff-threshold-note' }, t('thresholdGlobalCovered')),
+                otherDraft && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' }, t('thresholdOtherDraft')),
+              ),
+              settingsOpen && scoped && !canSession && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' }, t('thresholdSessionNoPermission')),
+              settingsOpen && scoped && canSession && !sessionNs && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' }, t('thresholdSessionUnavailable')),
+              settingsOpen && scoped && canSession && sessionNs && descriptor?.available !== true && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' },
+                `${t('thresholdSessionStorageUnavailable')}${safeDiagnostic(descriptor?.reason || sessionThresholds.detail) ? `: ${safeDiagnostic(descriptor?.reason || sessionThresholds.detail)}` : ''}`),
+              settingsOpen && h(ThresholdEditor, { state: editorState, t }),
             ),
             presets.length > 0 &&
               h(
@@ -1189,6 +1410,16 @@ window.__ModuleLoader__.load({
       .dsh-handoff-threshold-toggle::before { content: '▸'; }
       .dsh-handoff-threshold-toggle[aria-expanded="true"]::before { content: '▾'; }
       .dsh-handoff-threshold-editor { padding-top: 5px; }
+      .dsh-handoff-threshold-scope { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
+      .dsh-handoff-threshold-scope select {
+        min-height: 28px; min-width: 0; max-width: 100%; padding: 3px 6px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.18)); border-radius: 5px;
+        font: inherit; color: inherit; background: var(--dsw-alias-bg-layer-1, #fff);
+      }
+      .dsh-handoff-threshold-scope select:focus-visible { outline: 2px solid var(--dsw-static-blue-500, #2563eb); }
+      .dsh-handoff-threshold-source { margin: 6px 0; font-weight: 600; line-height: 1.5; }
+      .dsh-handoff-threshold-restore { margin: 3px 0 8px; text-align: start; }
+      .dsh-handoff-threshold-actions { flex-wrap: wrap; }
       .dsh-handoff-threshold-groups {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1321,6 +1552,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         const thresholdAccess = createThresholdAccess(ctx)
+        const sessionThresholdAccess = createSessionThresholdAccess(ctx)
         const locale = serviceOf(ctx, 'locale')
         const translate = locale?.bind?.('session-handoff')
         const t = (key) => {
@@ -1363,6 +1595,7 @@ window.__ModuleLoader__.load({
                   ...props,
                   t,
                   thresholdAccess,
+                  sessionThresholdAccess,
                   getUiWorkspace: () => serviceOf(ctx, 'uiWorkspace'),
                   getSessions: () => serviceOf(ctx, 'sessions'),
                 }),

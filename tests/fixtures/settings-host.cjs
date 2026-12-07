@@ -29,7 +29,7 @@ const readJson = (path) => JSON.parse(fs.readFileSync(path, 'utf8'))
 const writeJson = (path, value) => fs.writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
 const documentState = ({ revision, value, user }) => ({ revision, value, user })
 
-function prepareProfile(dir) {
+function prepareProfile(dir, extraServices = []) {
   const repo = resolve(__dirname, '../..')
   const manifest = readJson(join(repo, 'package.json'))
   assert.equal(manifest.name, pkgName)
@@ -47,7 +47,8 @@ function prepareProfile(dir) {
   })
   writeJson(join(dir, 'cordis.patch.yml'), [{ id: ns, name: pkgName, config: { ...OTHER, ...EXISTING } }])
   const services = ['system-prompt', 'tools', 'tool-executor-native', 'session', 'session-projection', 'config-editor', 'settings', 'api-settings-controller']
-  writeJson(join(dir, 'cordis.yml'), services.map(id => ({ id, name: `@deepseek-ai/dsh-${id}` })))
+  writeJson(join(dir, 'cordis.yml'), [...new Set([...services, ...extraServices])].map(service =>
+    typeof service === 'string' ? { id: service, name: `@deepseek-ai/dsh-${service}` } : service))
 }
 
 function makeSession(ctx) {
@@ -136,9 +137,10 @@ async function main(phase) {
     checkStored(limits)
     const session = makeSession(ctx), request = { scope: { session } }
     const snapshot = () => {
-      const block = ctx.sessionProjections.snapshot(session, [wireKey]).values[wireKey]
-      assert.equal(isRemoteJsonValue(block), true, 'the actual rc.5 transport guard must accept every pressure projection')
-      return block
+      const block = ctx.sessionProjections.snapshot(session, [wireKey])
+      assert.equal(isRemoteJsonValue(block), true,
+        'global-only projection must pass the actual Remote lossless JSON guard')
+      return block.values[wireKey]
     }
     const before = await ctx.systemPrompt.assemble(request), beforeWire = snapshot()
     const target = beforeWire?.settingsNs
@@ -174,6 +176,8 @@ async function main(phase) {
   }
   console.log(`verified ${phase} on ${version}`)
 }
+
+module.exports = { prepareProfile, EXISTING, SAVED, OTHER, ns, wireKey, version, pkgName, readJson, writeJson }
 
 if (require.main === module) main(process.argv[2]).catch(error => {
   console.error(error)
