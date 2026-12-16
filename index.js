@@ -489,12 +489,7 @@ async function collectSubagents(ctx, session, config, agent) {
     for (const row of children.filter((entry) => entry.activity === 'running')) {
       const item = report.items.find((entry) => entry.id === row.id)
       try {
-        service.interrupt(
-          row.id,
-          agent !== undefined
-            ? { kind: 'ancestor', agent }
-            : { kind: 'user', parentSessionId: session.id },
-        )
+        service.interrupt(row.id, agent !== undefined ? { kind: 'ancestor', agent } : { kind: 'user' })
         report.interruptRequested += 1
         if (item !== undefined) item.interruptRequested = true
       } catch (error) {
@@ -1302,6 +1297,27 @@ async function listAgentPresets(ctx) {
   }
 }
 
+/** Read projection state across the DSH 0.2 -> 0.3 registration API change. */
+function readPressureState(handle, projections, session) {
+  if (handle !== undefined && typeof handle.stateOf === 'function') {
+    try {
+      return handle.stateOf(session)
+    } catch {
+      // Fall back to the registry API when a handle is unavailable for this Session.
+    }
+  }
+  // DSH 0.2.0-0.2.1 returned a disposer from register() and used the registry
+  // itself to read state. Keep this optional for profiles without projections.
+  if (projections !== undefined && typeof projections.stateOf === 'function') {
+    try {
+      return projections.stateOf(session, PROJECTION_KEY)
+    } catch {
+      // Continue without pressure metrics if neither public read surface works.
+    }
+  }
+  return undefined
+}
+
 /** Register the pressure projection. */
 function registerProjection(ctx, options, sessionThresholds, getPresets) {
   const projections = serviceOf(ctx, 'sessionProjections')
@@ -1460,6 +1476,7 @@ export async function apply(ctx, rawConfig) {
   const inFlight = new Map()
   let presets = []
   let handle, legacyDispose
+  const projections = serviceOf(ctx, 'sessionProjections')
   try {
     const registration = registerProjection(ctx, config, sessionThresholds, () => presets)
     if (typeof registration?.then === 'function') handle = await registration // owned by this fiber
@@ -1467,8 +1484,7 @@ export async function apply(ctx, rawConfig) {
   } catch (error) {
     ctx.logger?.warn?.(`session-handoff: pressure projection registration failed: ${String(error)}`)
   }
-  const stateOf = session => handle ? handle.stateOf(session)
-    : serviceOf(ctx, 'sessionProjections')?.stateOf?.(session, PROJECTION_KEY)
+  const stateOf = session => readPressureState(handle, projections, session)
 
   ctx.effect(() => {
     let stopped = false
@@ -1510,16 +1526,18 @@ export async function apply(ctx, rawConfig) {
       name: 'session-handoff-pressure',
       order: 4500,
       text: (context) => {
-        const agent = context?.agent ?? context?.scope
-        if (agent?.session === undefined) return ''
+        // DSH 0.3 assembles with both agent and session; older builds expose
+        // the Session through agent/scope. Prefer the public Session field.
+        const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
+        if (session === undefined) return ''
         let state
         try {
-          state = stateOf(agent.session)
+          state = stateOf(session)
         } catch {
           return ''
         }
         if (state === undefined) return ''
-        const thresholds = sessionThresholds.thresholds(agent.session)
+        const thresholds = sessionThresholds.thresholds(session)
         return pressureText(state, assess(state, thresholds), thresholds)
       },
     }))

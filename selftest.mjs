@@ -522,6 +522,46 @@ for (const alternatePath of [false, true]) {
   }
 }
 
+// Compatibility: DSH 0.2.0/0.2.1 returned a synchronous disposer from
+// sessionProjections.register() and reads state from the registry itself.
+{
+  let legacyPressure
+  let registryReads = 0
+  const legacy = {
+    effect(setup) {
+      const disposer = setup()
+      cleanup.push(disposer)
+      return disposer
+    },
+    logger: { warn() {} },
+    get() { throw new Error('unknown service') },
+    sessionProjections: {
+      register(definition) {
+        projection = definition
+        return () => {}
+      },
+      stateOf(seen, key) {
+        registryReads += 1
+        assert.equal(seen, session)
+        assert.equal(key, 'sessionHandoffPressure')
+        return state
+      },
+    },
+    systemPrompt: {
+      section() { return () => {} },
+      context(context) {
+        legacyPressure = context
+        return () => {}
+      },
+    },
+    tools: { register() { return () => {} } },
+  }
+  await apply(legacy, {})
+  assert.match(legacyPressure.text({ session }), /<session-pressure /)
+  assert.match(legacyPressure.text({ agent: { session } }), /<session-pressure /)
+  assert.ok(registryReads > 0, 'legacy registry-level stateOf should be used')
+}
+
 // Compatibility: a DSH build that exposes only the hard requirements (tools +
 // systemPrompt) must still activate. Missing optional services produce warnings,
 // and the tool fails with a clear message instead of crashing the Host.

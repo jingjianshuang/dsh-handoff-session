@@ -23,7 +23,7 @@ const OTHER = {
 }
 const ns = 'session-handoff'
 const wireKey = 'sessionHandoffPressure'
-const version = '0.2.2-rc.5'
+const version = '0.3.0-rc.2'
 const pkgName = 'dsh-handoff-session'
 const readJson = (path) => JSON.parse(fs.readFileSync(path, 'utf8'))
 const writeJson = (path, value) => fs.writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
@@ -46,13 +46,21 @@ function prepareProfile(dir, extraServices = []) {
     dependencies: { [pkgName]: manifest.version }, dsh: { profile: { bundles: [pkgName] } },
   })
   writeJson(join(dir, 'cordis.patch.yml'), [{ id: ns, name: pkgName, config: { ...OTHER, ...EXISTING } }])
-  const services = ['system-prompt', 'tools', 'tool-executor-native', 'session', 'session-projection', 'config-editor', 'settings', 'api-settings-controller']
+  const services = [
+    'system-prompt', 'tools', 'tool-registry-native',
+    { id: 'session', name: '@deepseek-ai/dsh-session-store' },
+    'session-data-persisted', 'session-projection',
+    'config-editor', 'settings', 'api-settings-controller',
+  ]
   writeJson(join(dir, 'cordis.yml'), [...new Set([...services, ...extraServices])].map(service =>
     typeof service === 'string' ? { id: service, name: `@deepseek-ai/dsh-${service}` } : service))
 }
 
-function makeSession(ctx) {
-  const session = ctx.sessions.create('settings-test', { meta: { cwd: process.cwd() } })
+async function makeSession(ctx) {
+  const data = await ctx.sessionData.create('settings-test', { cwd: process.cwd() })
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
   session.append('turn/start', { turn: 34 })
   for (let step = 1; step <= 4; ++step) session.append('step/start', { turn: 34, step })
   session.append('request/context', { contextWindow: 1000 })
@@ -100,7 +108,7 @@ async function main(phase) {
   assert.deepEqual(profile.layers.map(layer => layer.packageName), [pkgName])
   const profileContext = {
     name: profile.name, dir, cwd, home, installAnchor, patchPath: profile.patchPath,
-    startedBundles: [pkgName], overlays: [], telemetryDisabledEnv: '1',
+    startedBundles: [pkgName], overlayPaths: [], telemetryDisabledEnv: '1',
   }
   const resolution = await app.createRuntimeResolution({ home, installAnchor, profile })
   const ctx = await app.boot('dsh', join(dir, 'cordis.yml'), app.readProfilePatches('dsh', profileContext, profile), async root => {
@@ -135,9 +143,11 @@ async function main(phase) {
     assert.deepEqual(a.value, limits)
     assert.deepEqual(a.user, limits)
     checkStored(limits)
-    const session = makeSession(ctx), request = { scope: { session } }
+    const session = await makeSession(ctx)
+    const agent = { id: session.id, session, ctx }
+    const request = { agent, session, scope: agent }
     const snapshot = () => {
-      const block = ctx.sessionProjections.snapshot(session, [wireKey])
+      const block = ctx.sessionProjections.getProjections(session, [wireKey])
       assert.equal(isRemoteJsonValue(block), true,
         'global-only projection must pass the actual Remote lossless JSON guard')
       return block.values[wireKey]

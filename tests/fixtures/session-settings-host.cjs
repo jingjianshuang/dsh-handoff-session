@@ -21,8 +21,11 @@ const SECOND = {
 const ids = ['scope-session-a', 'scope-session-b']
 const pressureBlock = assembly => assembly.contexts.find(row => row.name === 'session-handoff-pressure')?.text
 
-function createSession(ctx, id, cwd, contextWindow) {
-  const session = ctx.sessions.create(id, { meta: { cwd } })
+async function createSession(ctx, id, cwd, contextWindow) {
+  const data = await ctx.sessionData.create(id, { cwd })
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  ctx.sessions.enter(session)
+  ctx.sessions.announce(session)
   session.append('turn/start', { turn: 34 })
   for (let step = 1; step <= 4; ++step) session.append('step/start', { turn: 34, step })
   session.append('request/context', { contextWindow })
@@ -47,7 +50,8 @@ async function main(phase) {
   const workspaces = ids.map(id => join(cwd, id))
   for (const path of workspaces) fs.mkdirSync(path, { recursive: true })
   if (phase === 'scope-save') prepareProfile(dir, [
-    'commands', 'fs', 'working-directory', 'storage',
+    'commands', 'fs', 'working-directory', 'storage', 'session-data-persisted', 'session-projection',
+    'tool-registry-native',
     { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json', config: { root: storageRoot } },
     { id: 'storage-domain', name: '@deepseek-ai/dsh-storage-domain', config: { backend: 'json' } },
   ])
@@ -59,7 +63,7 @@ async function main(phase) {
   assert.deepEqual(profile.layers.map(layer => layer.packageName), [pkgName])
   const profileContext = {
     name: profile.name, dir, cwd, home, installAnchor, patchPath: profile.patchPath,
-    startedBundles: [pkgName], overlays: [], telemetryDisabledEnv: '1',
+    startedBundles: [pkgName], overlayPaths: [], telemetryDisabledEnv: '1',
   }
   const resolution = await app.createRuntimeResolution({ home, installAnchor, profile })
   const ctx = await app.boot('dsh', join(dir, 'cordis.yml'), app.readProfilePatches('dsh', profileContext, profile), async root => {
@@ -68,14 +72,17 @@ async function main(phase) {
   })
   try {
     assert.deepEqual(ctx.storage.backend.names(), ['json'], 'must use the actual filesystem backend')
-    const sessions = ids.map((id, index) => createSession(ctx, id, workspaces[index], index ? 2000 : 1000))
+    const sessions = []
+    for (const [index, id] of ids.entries()) {
+      sessions.push(await createSession(ctx, id, workspaces[index], index ? 2000 : 1000))
+    }
     const agents = sessions.map(session => ({ id: session.id, session, ctx }))
     const [a, b] = agents
     assert.ok(ctx.commands.find(a, COMMAND), 'session command was not registered in the actual Host')
-    const requests = sessions.map(session => ({ scope: { session } }))
+    const requests = agents.map(agent => ({ agent, session: agent.session, scope: agent }))
     const original = await Promise.all(requests.map(request => ctx.systemPrompt.assemble(request)))
     const snapshot = agent => {
-      const block = ctx.sessionProjections.snapshot(agent.session, [wireKey])
+      const block = ctx.sessionProjections.getProjections(agent.session, [wireKey])
       // This is the same strict check used by forwarded api-session/added events.
       // JSON.stringify alone would silently hide undefined properties.
       assert.equal(isRemoteJsonValue(block), true, 'session projection must be lossless Remote JSON')
