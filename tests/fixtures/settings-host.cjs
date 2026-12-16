@@ -10,11 +10,14 @@ const EXISTING = {
   stepsWatch: 160, stepsSoft: 2400, stepsUrgent: 4800,
   contextWatch: 0.30, contextSoft: 0.70, contextUrgent: 0.92,
 }
+const EXISTING_EFFECTIVE = { ...EXISTING, turnsEnabled: true }
 const SAVED = {
   turnsWatch: 10, turnsSoft: 25, turnsUrgent: 55,
   stepsWatch: 2, stepsSoft: 5, stepsUrgent: 8,
   contextWatch: 0.20, contextSoft: 0.35, contextUrgent: 0.50,
+  turnsEnabled: false,
 }
+const SAVED_EFFECTIVE = { ...SAVED, turnsEnabled: false }
 const OTHER = {
   language: 'en', handoffDir: 'custom-handoff-dir', handoffPrompt: 'custom {turn}',
   autoOpenNewSession: false, concludeTurn: false, transcript: false,
@@ -78,16 +81,17 @@ function assertPresentation(wire, assembly, limits, expectedLevel, metricLevels)
   assert.equal(wire.handoffPrompt, OTHER.handoffPrompt)
   assert.equal(wire.autoOpenNewSession, OTHER.autoOpenNewSession)
   assert.equal(wire.level, expectedLevel)
-  assert.deepEqual(wire.metrics.map(({ id, value, watch, soft, urgent, level }) => [id, value, watch, soft, urgent, level]), [
-    ['turns', 34, limits.turnsWatch, limits.turnsSoft, limits.turnsUrgent, metricLevels[0]],
-    ['steps', 4, limits.stepsWatch, limits.stepsSoft, limits.stepsUrgent, metricLevels[1]],
-    ['context', 0.6, limits.contextWatch, limits.contextSoft, limits.contextUrgent, metricLevels[2]],
+  assert.deepEqual(wire.metrics.map(({ id, value, watch, soft, urgent, enabled = true, level }) => [id, value, watch, soft, urgent, enabled, level]), [
+    ['turns', 34, limits.turnsWatch, limits.turnsSoft, limits.turnsUrgent, limits.turnsEnabled !== false, metricLevels[0]],
+    ['steps', 4, limits.stepsWatch, limits.stepsSoft, limits.stepsUrgent, true, metricLevels[1]],
+    ['context', 0.6, limits.contextWatch, limits.contextSoft, limits.contextUrgent, true, metricLevels[2]],
   ])
   const block = assembly.contexts.find(entry => entry.name === 'session-handoff-pressure')?.text
   assert.ok(block, 'no pressure block at request admission')
   assert.match(block, new RegExp(`^level: ${expectedLevel}$`, 'm'))
-  assert.ok(block.includes(`turn>=${limits.turnsSoft}, step>=${limits.stepsSoft}, context>=${Math.round(limits.contextSoft * 100)}%`), block)
-  assert.ok(block.includes(`turn>=${limits.turnsUrgent}, step>=${limits.stepsUrgent}, context>=${Math.round(limits.contextUrgent * 100)}%`), block)
+  if (limits.turnsEnabled === false) assert.doesNotMatch(block, /^signals:.*turn /m, 'disabled turn metric leaked into pressure signals')
+  assert.ok(block.includes(`turn>=${limits.turnsSoft}${limits.turnsEnabled === false ? ' (disabled)' : ''}, step>=${limits.stepsSoft}, context>=${Math.round(limits.contextSoft * 100)}%`), block)
+  assert.ok(block.includes(`turn>=${limits.turnsUrgent}${limits.turnsEnabled === false ? ' (disabled)' : ''}, step>=${limits.stepsUrgent}, context>=${Math.round(limits.contextUrgent * 100)}%`), block)
 }
 
 async function main(phase) {
@@ -124,25 +128,27 @@ async function main(phase) {
       assert.equal(found.length, 1, 'expected one writable namespace from the actual bundle entry')
       return found[0]
     }
-    const checkStored = (limits) => {
+    const checkStored = (limits, legacy = false) => {
       const persisted = app.loadProfileDirectory('dsh', dir, installAnchor).patches.find(row => row.id === ns).config
-      assert.deepEqual(persisted, { ...OTHER, ...limits })
+      const { turnsEnabled, ...legacyValues } = limits
+      assert.deepEqual(persisted, { ...OTHER, ...(legacy ? legacyValues : limits) })
     }
     const a = describe(), b = describe()
-    const limits = phase === 'save' ? EXISTING : SAVED
+    const limits = phase === 'save' ? EXISTING_EFFECTIVE : SAVED_EFFECTIVE
     const { refs, uid } = a.schema
     const fields = refs[uid].dict
-    assert.deepEqual(Object.keys(fields).sort(), Object.keys(EXISTING).sort())
+    assert.deepEqual(Object.keys(fields).sort(), [...Object.keys(EXISTING), 'turnsEnabled'].sort())
     // rc.5 strips the volatile marker from the client-facing form. Verify both sides.
     const entry = ctx.configEditor.entries().find(row => row.options.id === ns)
     for (const [key, ref] of Object.entries(fields)) {
       assert.equal(entry.fiber.runtime.Config.dict[key].meta.volatile, true)
-      assert.equal(refs[ref].type, 'number')
+      assert.equal(refs[ref].type, key === 'turnsEnabled' ? 'boolean' : 'number')
     }
     assert.equal(a.applies, 'live')
     assert.deepEqual(a.value, limits)
-    assert.deepEqual(a.user, limits)
-    checkStored(limits)
+    assert.deepEqual(a.user, phase === 'save' ? EXISTING : SAVED_EFFECTIVE,
+      'legacy profile config keeps the flag absent but the effective Client value defaults it to true')
+    checkStored(limits, phase === 'save')
     const session = await makeSession(ctx)
     const agent = { id: session.id, session, ctx }
     const request = { agent, session, scope: agent }
@@ -159,7 +165,7 @@ async function main(phase) {
       assert.equal(a.revision, b.revision)
       const raw = () => fs.readFileSync(profile.patchPath, 'utf8')
       const original = raw()
-      for (const patch of [{ turnsWatch: EXISTING.turnsSoft + 1 }, { stepsSoft: EXISTING.stepsSoft + 0.5 }, { contextUrgent: 1.01 }]) {
+      for (const patch of [{ turnsWatch: EXISTING.turnsSoft + 1 }, { stepsSoft: EXISTING.stepsSoft + 0.5 }, { contextUrgent: 1.01 }, { turnsEnabled: 1 }]) {
         await assert.rejects(controller.update(target, patch, a.revision), { code: 'settings/rejected' })
         assert.equal(raw(), original, 'invalid edit changed the profile file')
         assert.deepEqual(documentState(describe()), documentState(a), 'invalid edit changed the active values or revision')
@@ -167,19 +173,19 @@ async function main(phase) {
       const patch = Object.fromEntries(Object.entries(SAVED).filter(([key, value]) => value !== a.value[key]))
       const saved = await controller.update(target, patch, a.revision)
       assert.ok(saved.revision > a.revision)
-      assert.deepEqual(saved.value, SAVED)
-      assert.deepEqual(saved.user, SAVED)
+      assert.deepEqual(saved.value, SAVED_EFFECTIVE)
+      assert.deepEqual(saved.user, SAVED_EFFECTIVE)
       const afterSave = raw()
       await assert.rejects(controller.update(target, { turnsSoft: 40 }, b.revision), { code: 'settings/conflict' })
       assert.equal(raw(), afterSave, 'stale second window changed the profile file')
       assert.deepEqual(documentState(describe()), documentState(saved))
-      checkStored(SAVED)
+      checkStored(SAVED_EFFECTIVE)
       // This is the actual request admission refresh on an assembly accepted before the save.
       // Keep the same Session/events so only the settings edit can change the level.
       assertPresentation(beforeWire, before, limits, 'watch', ['watch', 'low', 'watch'])
-      assertPresentation(snapshot(), ctx.systemPrompt.refreshContext(before, request), SAVED, 'urgent', ['recommended', 'watch', 'urgent'])
+      assertPresentation(snapshot(), ctx.systemPrompt.refreshContext(before, request), SAVED_EFFECTIVE, 'urgent', ['recommended', 'watch', 'urgent'])
     } else {
-      assertPresentation(beforeWire, before, SAVED, 'urgent', ['recommended', 'watch', 'urgent'])
+      assertPresentation(beforeWire, before, SAVED_EFFECTIVE, 'urgent', ['recommended', 'watch', 'urgent'])
     }
   } finally {
     await ctx.fiber.dispose()
@@ -187,7 +193,7 @@ async function main(phase) {
   console.log(`verified ${phase} on ${version}`)
 }
 
-module.exports = { prepareProfile, EXISTING, SAVED, OTHER, ns, wireKey, version, pkgName, readJson, writeJson }
+module.exports = { prepareProfile, EXISTING, EXISTING_EFFECTIVE, SAVED, SAVED_EFFECTIVE, OTHER, ns, wireKey, version, pkgName, readJson, writeJson }
 
 if (require.main === module) main(process.argv[2]).catch(error => {
   console.error(error)

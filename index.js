@@ -34,6 +34,9 @@ const DEFAULTS = Object.freeze({
   contextWatch: 0.4,
   contextSoft: 0.6,
   contextUrgent: 0.85,
+  // Keep turn pressure enabled by default for existing users. When disabled,
+  // turn count remains visible but no longer contributes to pressure level.
+  turnsEnabled: true,
   handoffDir: '.dsh/handoffs',
   language: 'zh',
   // Empty = use the localized built-in wording in the Client half. A non-empty
@@ -59,8 +62,9 @@ const thresholdFields = Object.fromEntries(METRICS.flatMap(metric => TIERS.map(t
   const range = metric === 'context' ? Schema.number().min(0).max(1) : Schema.natural().max(Number.MAX_SAFE_INTEGER)
   return [key, range.default(DEFAULTS[key]).volatile()]
 })))
+thresholdFields.turnsEnabled = Schema.boolean().default(DEFAULTS.turnsEnabled).volatile()
 
-// Keep the object schema visible to DSH's settings service (only these nine leaves
+// Keep the object schema visible to DSH's settings service (only these threshold leaves
 // are editable). Refine its Standard Schema validator for the cross-field rule:
 // wrapping the object in Schema.transform would hide its volatile paths on rc.5.
 export const Config = Schema.object(thresholdFields)
@@ -241,12 +245,13 @@ function assess(state, config) {
   const turnLevel = metricLevel(state.turn, config.turnsWatch, config.turnsSoft, config.turnsUrgent)
   const stepLevel = metricLevel(state.step, config.stepsWatch, config.stepsSoft, config.stepsUrgent)
   const contextLevel = metricLevel(ratio, config.contextWatch, config.contextSoft, config.contextUrgent)
-  const level = [turnLevel, stepLevel, contextLevel].reduce(higherLevel, 'low')
+  const turnsEnabled = config.turnsEnabled !== false
+  const level = [turnsEnabled ? turnLevel : 'low', stepLevel, contextLevel].reduce(higherLevel, 'low')
   const signals = []
-  if (turnLevel !== 'low') signals.push(`turn ${state.turn} (${turnLevel})`)
+  if (turnsEnabled && turnLevel !== 'low') signals.push(`turn ${state.turn} (${turnLevel})`)
   if (stepLevel !== 'low') signals.push(`step ${state.step} (${stepLevel})`)
   if (contextLevel !== 'low') signals.push(`context ${pressurePercent.format(ratio)} (${contextLevel})`)
-  return { level, ratio, turnLevel, stepLevel, contextLevel, signals }
+  return { level, ratio, turnLevel, stepLevel, contextLevel, turnsEnabled, signals }
 }
 
 /** Build the model-facing pressure block. Empty string means "say nothing". */
@@ -278,7 +283,7 @@ function pressureText(state, assessment, config) {
     lines.push('handoff: not needed yet; keep working.')
   }
   if (assessment.signals.length > 0) lines.push(`signals: ${assessment.signals.join(', ')}`)
-  const tiers = TIERS.map((tier, i) => `${['watch', 'recommended', 'urgent'][i]} at turn>=${config['turns' + tier]}, step>=${config['steps' + tier]}, context>=${pressurePercent.format(config['context' + tier])}`)
+  const tiers = TIERS.map((tier, i) => `${['watch', 'recommended', 'urgent'][i]} at turn>=${config['turns' + tier]}${assessment.turnsEnabled ? '' : ' (disabled)'}, step>=${config['steps' + tier]}, context>=${pressurePercent.format(config['context' + tier])}`)
   lines.push(`thresholds: ${tiers.join('; ')}`)
   lines.push('</session-pressure>')
   return lines.join('\n')
@@ -303,7 +308,7 @@ When the handoff request names a next-Session mode (for example \`agentPreset: "
 
 ${config.subagents === 'off' ? '' : `The handoff also snapshots this Session's subagents into the document. With \`subagents: "${config.subagents}"\`, still-running ones are ${config.subagents === 'interrupt' ? 'interrupted (fire-and-forget) so they stop spending tokens' : 'left running'}; the fresh Session receives a self-contained resume prompt for each unfinished subagent and respawns it with its own \`subagent\` tool. Do not rely on the fresh Session being able to message the old children directly.`}
 
-Use the current thresholds in the latest \`<session-pressure>\` block.`
+Use the current thresholds in the latest \`<session-pressure>\` block. If its turn signal is marked disabled, treat turn count as informational only; steps and context still determine pressure.`
 }
 
 /** Render a bullet list, preserving multi-line items with indentation. */
@@ -1350,6 +1355,7 @@ function registerProjection(ctx, options, sessionThresholds, getPresets) {
             {
               id: 'turns',
               value: state.turn,
+              enabled: assessment.turnsEnabled,
               watch: config.turnsWatch,
               soft: config.turnsSoft,
               urgent: config.turnsUrgent,

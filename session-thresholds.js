@@ -2,8 +2,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 export const THRESHOLD_COMMAND = 'session-handoff-thresholds'
-export const THRESHOLD_FIELDS = Object.freeze(['turns', 'steps', 'context'].flatMap(metric =>
+const NUMERIC_THRESHOLD_FIELDS = Object.freeze(['turns', 'steps', 'context'].flatMap(metric =>
   ['Watch', 'Soft', 'Urgent'].map(tier => metric + tier)))
+export const THRESHOLD_FIELDS = Object.freeze([...NUMERIC_THRESHOLD_FIELDS, 'turnsEnabled'])
 const MARKER = 'dsh-handoff-session/thresholds'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
@@ -14,15 +15,15 @@ function optionalService(ctx, name) {
   } catch { return undefined }
 }
 
-/** A complete snapshot is mandatory; reject coercion, extra fields and unordered tiers. */
+/** Accept legacy nine-field snapshots as enabled; reject coercion and unordered tiers. */
 export function validateThresholdSnapshot(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).length !== THRESHOLD_FIELDS.length
-    || Object.keys(value).some(key => !THRESHOLD_FIELDS.includes(key))) {
-    throw new Error('values must contain exactly the nine threshold fields')
+    || Object.keys(value).some(key => !THRESHOLD_FIELDS.includes(key))
+    || Object.keys(value).length !== NUMERIC_THRESHOLD_FIELDS.length && Object.keys(value).length !== THRESHOLD_FIELDS.length) {
+    throw new Error('values must contain exactly nine numeric thresholds and optional turnsEnabled')
   }
   const result = {}
-  for (const key of THRESHOLD_FIELDS) {
+  for (const key of NUMERIC_THRESHOLD_FIELDS) {
     const number = value[key]
     if (typeof number !== 'number' || !Number.isFinite(number)
       || (key.startsWith('context') ? number < 0 || number > 1 : !Number.isSafeInteger(number) || number < 0)) {
@@ -30,6 +31,10 @@ export function validateThresholdSnapshot(value) {
     }
     result[key] = number
   }
+  if (Object.hasOwn(value, 'turnsEnabled') && typeof value.turnsEnabled !== 'boolean') {
+    throw new Error('turnsEnabled must be a boolean')
+  }
+  result.turnsEnabled = value.turnsEnabled ?? true
   for (const metric of ['turns', 'steps', 'context']) {
     if (!(result[metric + 'Watch'] <= result[metric + 'Soft'] && result[metric + 'Soft'] <= result[metric + 'Urgent'])) {
       throw new Error(`${metric} thresholds must satisfy Watch <= Soft <= Urgent`)

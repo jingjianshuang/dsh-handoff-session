@@ -47,6 +47,8 @@ window.__ModuleLoader__.load({
         urgentDesc: '上下文已经很重，建议尽快收尾当前动作并交接。',
         context: '上下文',
         turns: '轮数',
+        turnsEnabled: '启用轮数压力信号',
+        turnsDisabled: '仅显示；不参与压力等级',
         steps: '步数',
         mode: '下个会话模式',
         modeInherit: '继承当前模式',
@@ -138,6 +140,8 @@ window.__ModuleLoader__.load({
         urgentDesc: 'Context is heavy. Wrap up the current atomic step and hand off soon.',
         context: 'Context',
         turns: 'Turns',
+        turnsEnabled: 'Use turns as a pressure signal',
+        turnsDisabled: 'Display only; excluded from pressure level',
         steps: 'Steps',
         mode: 'Next session mode',
         modeInherit: 'Inherit current mode',
@@ -316,6 +320,9 @@ window.__ModuleLoader__.load({
           values[key] = n
         }
       }
+      const turnsEnabled = row.value?.turnsEnabled
+      if (turnsEnabled !== undefined && typeof turnsEnabled !== 'boolean') throw new Error('invalid threshold: turnsEnabled')
+      values.turnsEnabled = turnsEnabled ?? true
       return { revision: row.revision, values }
     }
 
@@ -368,6 +375,8 @@ window.__ModuleLoader__.load({
           }
         }
       }
+      fields.turnsEnabled = edits.turnsEnabled ?? base.values.turnsEnabled
+      if (fields.turnsEnabled !== base.values.turnsEnabled) patch.turnsEnabled = fields.turnsEnabled
       return { fields, errors, patch }
     }
 
@@ -379,8 +388,9 @@ window.__ModuleLoader__.load({
         if (!METRICS.includes(id)) return metric
         const watch = row.values[id + 'Watch'], soft = row.values[id + 'Soft'], urgent = row.values[id + 'Urgent']
         const current = levelOf(metric.value, watch, soft, urgent)
-        if (LEVEL_RANK[current] > LEVEL_RANK[level]) level = current
-        return { ...metric, watch, soft, urgent, level: current }
+        const enabled = id !== 'turns' || row.values.turnsEnabled !== false
+        if (enabled && LEVEL_RANK[current] > LEVEL_RANK[level]) level = current
+        return { ...metric, watch, soft, urgent, enabled, level: enabled ? current : 'low' }
       })
       return { ...view, metrics, level }
     }
@@ -425,7 +435,7 @@ window.__ModuleLoader__.load({
       const scale = n => info.urgent === 0 ? 1 : Math.max(0, Math.min(1, n / info.urgent))
       const ratio = scale(info.value)
       const softRatio = scale(info.soft)
-      const color = LEVEL_COLOR[metric.level] ?? LEVEL_COLOR.low
+      const color = metric.enabled === false ? 'var(--dsw-alias-text-secondary, #64748b)' : LEVEL_COLOR[metric.level] ?? LEVEL_COLOR.low
       const label = id === 'turns' ? t('turns') : id === 'steps' ? t('steps') : t('context')
       return h(
         'div',
@@ -433,7 +443,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dsh-handoff-metric-head' },
-          h('span', { className: 'dsh-handoff-metric-label' }, label),
+          h('span', { className: 'dsh-handoff-metric-label' }, label,
+            id === 'turns' && metric.enabled === false ? h('small', { className: 'dsh-handoff-metric-disabled' }, ` · ${t('turnsDisabled')}`) : null),
           h(
             'span',
             { className: 'dsh-handoff-metric-value' },
@@ -717,7 +728,7 @@ window.__ModuleLoader__.load({
           if (!old?.base || old.saving || old.loading || old.clear) return old
           const next = { ...old.edits, [key]: value }
           const id = METRICS.find(id => key.startsWith(id))
-          if (value === thresholdText(id, old.base.values[key])) delete next[key]
+          if (key === 'turnsEnabled' ? value === old.base.values.turnsEnabled : value === thresholdText(id, old.base.values[key])) delete next[key]
           const latest = io.cached(ns)
           if (!Object.keys(next).length && latest && (!old.conflict || !sameVersion(old.base, latest))) return cleanEditor(latest)
           return { ...old, edits: next, note: old.note === 'thresholdConflict' ? old.note : '', detail: '' }
@@ -762,6 +773,10 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dsh-handoff-threshold-editor' },
         state.base && h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': advanced,
           onClick: () => setAdvanced(!advanced) }, t('thresholdAdvanced')),
+        state.base && h('label', { className: 'dsh-handoff-turns-toggle' },
+          h('input', { type: 'checkbox', name: 'turnsEnabled', checked: state.fields.turnsEnabled,
+            disabled, onChange: event => state.change('turnsEnabled', event.target.checked) }),
+          t('turnsEnabled')),
         state.base && h('div', { className: 'dsh-handoff-threshold-groups' }, ...METRICS.map(id =>
           h('fieldset', { key: id }, h('legend', null, t(id) + (id === 'context' ? ' (%)' : '')),
             ...(advanced ? TIERS : ['Soft']).map(tier => field(id, tier))),

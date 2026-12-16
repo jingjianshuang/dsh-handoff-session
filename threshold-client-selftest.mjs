@@ -9,6 +9,7 @@ const initial = {
   turnsWatch: 100, turnsSoft: 150, turnsUrgent: 300,
   stepsWatch: 80, stepsSoft: 180, stepsUrgent: 280,
   contextWatch: 0.6, contextSoft: 0.68, contextUrgent: 0.9,
+  turnsEnabled: true,
   handoffPrompt: 'prompt not owned by the threshold editor', includeTranscript: true,
 }
 // The wire snapshot never changes: in particular, publishing settings generates
@@ -16,7 +17,7 @@ const initial = {
 const projection = {
   settingsNs: ns, turn: 20, step: 71, ratio: 0.61, level: 'low',
   metrics: [
-    { id: 'turns', value: 20, watch: 1, soft: 2, urgent: 3, level: 'low' },
+    { id: 'turns', value: 20, watch: 1, soft: 2, urgent: 3, level: 'low', enabled: true },
     { id: 'steps', value: 71, watch: 1, soft: 2, urgent: 3, level: 'low' },
     { id: 'context', value: 0.61249, watch: 0.1, soft: 0.2, urgent: 0.3, level: 'low' },
   ],
@@ -44,7 +45,7 @@ function makeHost() {
   const host = {
     listeners, resets, writes, value, readCount: 0, writable: true, validRow: true,
     sessionValues, sessionRevisions, sessionWrites,
-    wire(id) { const sessionThresholds = sessionRow(id); return { ...projection, sessionId: id, sessionThresholds, metrics: projection.metrics.map(m => m.id === 'context' ? { ...m, watch: value.contextWatch, soft: sessionThresholds.effective.contextSoft, urgent: sessionThresholds.effective.contextUrgent, level: projection.ratio >= sessionThresholds.effective.contextUrgent ? 'urgent' : projection.ratio >= sessionThresholds.effective.contextSoft ? 'recommended' : projection.ratio >= sessionThresholds.effective.contextWatch ? 'watch' : 'low' } : m) } },
+    wire(id, ratio = projection.ratio) { const sessionThresholds = sessionRow(id), limits = sessionThresholds.effective; return { ...projection, ratio, sessionId: id, sessionThresholds, metrics: projection.metrics.map(m => m.id === 'turns' ? { ...m, watch: limits.turnsWatch, soft: limits.turnsSoft, urgent: limits.turnsUrgent, enabled: limits.turnsEnabled !== false, level: m.value >= limits.turnsUrgent ? 'urgent' : m.value >= limits.turnsSoft ? 'recommended' : m.value >= limits.turnsWatch ? 'watch' : 'low' } : m.id === 'context' ? { ...m, value: ratio, watch: limits.contextWatch, soft: limits.contextSoft, urgent: limits.contextUrgent, level: ratio >= limits.contextUrgent ? 'urgent' : ratio >= limits.contextSoft ? 'recommended' : ratio >= limits.contextWatch ? 'watch' : 'low' } : m) } },
     commands: { async execute(id, line) { const m = line.match(/^\/session-handoff-thresholds (.+)$/); if (!m) return fail('invalid-input'); const result = await invoke(id, JSON.parse(m[1])); return { ok: true, value: { result: { kind: result.ok ? 'success' : 'error', text: JSON.stringify(result) } } } } },
     async describe() {
       this.readCount++
@@ -191,6 +192,10 @@ function page(host, lang = 'en', options = {}) {
       const n = input(key); assert.ok(n && !n.props.disabled, `field ${key} should be editable`)
       n.props.onChange({ target: { value } }); await settle()
     },
+    toggle: async (key, checked) => {
+      const n = input(key); assert.ok(n && !n.props.disabled, `field ${key} should be editable`)
+      n.props.onChange({ target: { checked } }); await settle()
+    },
     status: () => text(nodes().find(n => n.props.role === 'status')),
     level: () => cls('dsh-handoff-pip').props['data-level'],
     metric: id => nodes().filter(n => n.props.className === 'dsh-handoff-metric')[['turns', 'steps', 'context'].indexOf(id)],
@@ -226,13 +231,14 @@ assert.equal(a.button('Threshold settings').props['aria-expanded'], false)
 assert.equal(a.input('turnsSoft'), undefined)
 assert.equal(host.readCount, 0, 'threshold settings are lazy')
 await Promise.all([a.click(a.button('Threshold settings')), b.open(), zh.open(), racing.open()])
-assert.deepEqual(a.nodes().filter(n => n.type === 'input').map(n => n.props.name), ['turnsSoft', 'stepsSoft', 'contextSoft'])
+assert.deepEqual(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').map(n => n.props.name), ['turnsSoft', 'stepsSoft', 'contextSoft'])
+assert.equal(a.input('turnsEnabled').props.checked, true)
 assert.equal(a.input('turnsSoft').props.value, '150') // resolved value, not user layer or stale wire
 assert.equal(a.level(), 'watch')
 assert.ok(zh.button('高级设置'))
 assert.equal(host.writes.length, 0)
 await a.click(a.button('Advanced'))
-assert.equal(a.nodes().filter(n => n.type === 'input').length, 9)
+assert.equal(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').length, 9)
 for (const [key, input] of [['turnsSoft', '3.5'], ['turnsSoft', '9007199254740992'], ['turnsSoft', '-1'], ['stepsSoft', ''], ['contextSoft', 'NaN'], ['contextSoft', 'Infinity'], ['contextSoft', '100.1'], ['contextSoft', '-0.1'], ['contextSoft', '1e-999'], ['contextSoft', '1e-323'], ['contextSoft', '100.000000000000001']]) {
   await a.change(key, input)
   assert.equal(a.input(key).props['aria-invalid'], true, key + ' ' + input)
@@ -423,10 +429,14 @@ await sessionOnly.click(sessionOnly.button('Save thresholds'))
 assert.equal(acl.sessionValues.get('session-only').turnsSoft, 160, 'session-only writes remain usable without global settings access')
 assert.equal(acl.writes.length, 0, 'session-only save must not call global settings update')
 const scopeHost = makeHost()
+scopeHost.value.turnsWatch = 10
 const scoped = page(scopeHost, 'en', { props: { sessionId: 'session-A', useAccess: () => true, useProjection: () => scopeHost.wire('session-A') } })
 await scoped.open()
 assert.equal(scoped.scope().props.value, 'session', 'session-specific scope is the default')
 assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /Handoff and forked Sessions do not inherit/)
+assert.equal(scoped.input('turnsEnabled').props.checked, true, 'legacy-shaped inherited settings default to turn signals enabled')
+await scoped.toggle('turnsEnabled', false)
+assert.equal(scopeHost.sessionWrites.length, 0, 'turn toggle is a draft until save')
 await scoped.change('turnsSoft', '175')
 await scoped.selectScope('global')
 assert.equal(scoped.input('turnsSoft').props.value, '150', 'global form starts from its own values')
@@ -435,12 +445,15 @@ await scoped.selectScope('session')
 assert.equal(scoped.input('turnsSoft').props.value, '175', 'session draft survives switching scopes')
 assert.equal(scoped.input('contextSoft').props.value, '68')
 await scoped.change('contextSoft', '60')
+await scoped.toggle('turnsEnabled', false)
 assert.equal(scopeHost.sessionWrites.length, 0, 'editing either scope does not write before Save')
 await scoped.click(scoped.button('Save thresholds'))
-assert.deepEqual(scopeHost.sessionWrites.at(-1), { id: 'session-A', action: 'set', expectedRevision: 'global-0', values: { ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))), turnsSoft: 175, contextSoft: 0.6 } })
+assert.deepEqual(scopeHost.sessionWrites.at(-1), { id: 'session-A', action: 'set', expectedRevision: 'global-0', values: { ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))), turnsWatch: 10, turnsSoft: 175, contextSoft: 0.6, turnsEnabled: false } })
 assert.equal(scopeHost.sessionValues.get('session-A').contextSoft, 0.6)
 assert.equal(scopeHost.value.contextSoft, 0.68, 'session save never writes the global configuration')
-assert.equal(scoped.level(), 'recommended', 'the edited session follows the saved override immediately')
+assert.equal(scoped.level(), 'recommended', 'the edited session follows the saved override immediately through context pressure')
+assert.equal(scoped.input('turnsEnabled').props.checked, false, 'saved Session toggle is reflected in the active panel')
+assert.match(scoped.text(scoped.metric('turns')), /Display only; excluded from pressure level/)
 assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /This session currently uses: session override/)
 await scoped.click(scoped.button('Follow global settings…'))
 assert.match(scoped.text(scoped.cls('dsh-handoff-thresholds')), /Pending save: remove this session’s override/)
@@ -468,7 +481,30 @@ await sessionC.open()
 assert.equal(sessionC.scope().props.value, 'session')
 assert.equal(sessionC.input('turnsSoft').props.value, '150', 'another Session is isolated from B’s override')
 assert.equal(sessionC.level(), 'watch')
-for (const p of [a, b, zh, racing, ro, viewOnly, denied, noSessionAccess, sessionOnly, unavailableSession, scoped, sessionC]) p.close()
+const turnOnlyHost = makeHost(); turnOnlyHost.value.turnsWatch = 10
+const turnOnly = page(turnOnlyHost, 'en', { props: { sessionId: 'turn-only', useAccess: () => true, useProjection: () => turnOnlyHost.wire('turn-only', 0.1) } })
+await turnOnly.open()
+assert.equal(turnOnly.level(), 'watch', 'turn-only pressure is active by default')
+await turnOnly.toggle('turnsEnabled', false)
+await turnOnly.redraw()
+assert.equal(turnOnly.level(), 'watch', 'a draft toggle does not change active pressure before Save')
+assert.equal(turnOnlyHost.sessionWrites.length, 0, 'a turn-only toggle is still a draft before saving')
+await turnOnly.click(turnOnly.button('Save thresholds'))
+assert.equal(turnOnlyHost.sessionValues.get('turn-only').turnsEnabled, false)
+assert.equal(turnOnly.level(), 'low', 'saved per-session toggle takes effect immediately')
+assert.match(turnOnly.text(turnOnly.metric('turns')), /Display only; excluded from pressure level/)
+const globalToggleHost = makeHost(); globalToggleHost.value.turnsWatch = 10
+const globalToggle = page(globalToggleHost, 'en', { props: { sessionId: 'global-turn-only', useAccess: () => true, useProjection: () => globalToggleHost.wire('global-turn-only', 0.1) } })
+await globalToggle.open()
+assert.equal(globalToggle.level(), 'watch')
+await globalToggle.selectScope('global')
+await globalToggle.toggle('turnsEnabled', false)
+assert.equal(globalToggleHost.writes.length, 0)
+await globalToggle.click(globalToggle.button('Save thresholds'))
+assert.deepEqual(globalToggleHost.writes.at(-1).patch, { turnsEnabled: false })
+assert.equal(globalToggle.level(), 'low', 'global toggle updates the effective inherited pressure immediately')
+assert.equal(globalToggleHost.value.turnsEnabled, false)
+for (const p of [a, b, zh, racing, ro, viewOnly, denied, noSessionAccess, sessionOnly, unavailableSession, scoped, sessionC, turnOnly, globalToggle]) p.close()
 scopeHost.listeners.clear(); scopeHost.resets.clear()
 assert.equal(host.listeners.size, 0); assert.equal(host.resets.size, 0)
 console.log('threshold client selftest: ok (global/session scope drafts, save/restore, cross-session isolation, validation, CAS/conflict, live pressure, ACL fallback)')

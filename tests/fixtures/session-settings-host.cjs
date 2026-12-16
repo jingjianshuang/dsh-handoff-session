@@ -5,19 +5,21 @@ const fs = require('node:fs')
 const { createRequire } = require('node:module')
 const { basename, dirname, join } = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { prepareProfile, EXISTING, SAVED, OTHER, ns, wireKey, version, pkgName, readJson } = require('./settings-host.cjs')
+const { prepareProfile, EXISTING, EXISTING_EFFECTIVE, SAVED, SAVED_EFFECTIVE, OTHER, ns, wireKey, version, pkgName, readJson } = require('./settings-host.cjs')
 
 const COMMAND = 'session-handoff-thresholds'
-const SESSION = {
-  turnsWatch: 20, turnsSoft: 40, turnsUrgent: 80,
-  stepsWatch: 3, stepsSoft: 7, stepsUrgent: 10,
-  contextWatch: 0.25, contextSoft: 0.5, contextUrgent: 0.9,
+const SESSION_NUMERIC = {
+  turnsWatch: 2, turnsSoft: 3, turnsUrgent: 4,
+  stepsWatch: 10, stepsSoft: 20, stepsUrgent: 30,
+  contextWatch: 0.7, contextSoft: 0.8, contextUrgent: 0.9,
 }
+const SESSION = { ...SESSION_NUMERIC, turnsEnabled: false }
 const SECOND = {
   turnsWatch: 2, turnsSoft: 3, turnsUrgent: 6,
   stepsWatch: 1, stepsSoft: 2, stepsUrgent: 3,
   contextWatch: 0.05, contextSoft: 0.1, contextUrgent: 0.2,
 }
+const SECOND_EFFECTIVE = { ...SECOND, turnsEnabled: true }
 const ids = ['scope-session-a', 'scope-session-b']
 const pressureBlock = assembly => assembly.contexts.find(row => row.name === 'session-handoff-pressure')?.text
 
@@ -125,22 +127,24 @@ async function main(phase) {
       const view = await describe(agent), wire = snapshot(agent)
       assert.ok(wire, 'missing real session pressure projection')
       assert.equal(view.source, source)
-      assert.deepEqual(view.effective, limits)
-      assert.deepEqual(view.override, source === 'session' ? limits : null)
+      const effective = limits.turnsEnabled === undefined ? { ...limits, turnsEnabled: true } : limits
+      assert.deepEqual(view.effective, effective)
+      assert.deepEqual(view.override, source === 'session' ? effective : null)
       const { ok, marker, action, ...descriptor } = view
       assert.deepEqual(wire.sessionThresholds, descriptor, 'projection descriptor differs from the actual command descriptor')
       assert.equal(wire.level, expectedLevel)
-      assert.deepEqual(wire.metrics.map(({ id, value, watch, soft, urgent, level }) => [id, value, watch, soft, urgent, level]), [
-        ['turns', 34, limits.turnsWatch, limits.turnsSoft, limits.turnsUrgent, metricLevels[0]],
-        ['steps', 4, limits.stepsWatch, limits.stepsSoft, limits.stepsUrgent, metricLevels[1]],
-        ['context', index ? 0.3 : 0.6, limits.contextWatch, limits.contextSoft, limits.contextUrgent, metricLevels[2]],
+      assert.deepEqual(wire.metrics.map(({ id, value, watch, soft, urgent, enabled = true, level }) => [id, value, watch, soft, urgent, enabled, level]), [
+        ['turns', 34, limits.turnsWatch, limits.turnsSoft, limits.turnsUrgent, limits.turnsEnabled !== false, metricLevels[0]],
+        ['steps', 4, limits.stepsWatch, limits.stepsSoft, limits.stepsUrgent, true, metricLevels[1]],
+        ['context', index ? 0.3 : 0.6, limits.contextWatch, limits.contextSoft, limits.contextUrgent, true, metricLevels[2]],
       ])
       // Refresh the assembly admitted before all edits; there is no new model step or assembly.
       const block = pressureBlock(ctx.systemPrompt.refreshContext(original[index], requests[index]))
       assert.ok(block, 'missing request-admission pressure context')
       assert.match(block, new RegExp(`^level: ${expectedLevel}$`, 'm'))
+      if (effective.turnsEnabled === false) assert.doesNotMatch(block, /^signals:.*turn /m, 'disabled turn metric leaked into pressure signals')
       for (const [tier, key] of [['watch', 'Watch'], ['recommended', 'Soft'], ['urgent', 'Urgent']]) {
-        assert.ok(block.includes(`${tier} at turn>=${limits[`turns${key}`]}, step>=${limits[`steps${key}`]}, context>=${Math.round(limits[`context${key}`] * 100)}%`), block)
+        assert.ok(block.includes(`${tier} at turn>=${limits[`turns${key}`]}${limits.turnsEnabled === false ? ' (disabled)' : ''}, step>=${limits[`steps${key}`]}, context>=${Math.round(limits[`context${key}`] * 100)}%`), block)
       }
       assert.equal(wire.metrics.find(row => row.id === 'context').value, 600 / (index ? 2000 : 1000))
       return view
@@ -166,7 +170,7 @@ async function main(phase) {
       const { contextUrgent, ...missingField } = SESSION
       for (const values of [
         { ...SESSION, turnsWatch: -1 }, { ...SESSION, stepsSoft: 7.5 },
-        { ...SESSION, contextUrgent: 1.01 }, { ...SESSION, turnsWatch: 41 },
+        { ...SESSION_NUMERIC, contextUrgent: 1.01 }, { ...SESSION_NUMERIC, turnsWatch: 41 },
         { ...SESSION, stepsWatch: null }, missingField, { ...SESSION, foreign: 1 },
       ]) await rejectUnchanged(a, aWindow1, { action: 'set', expectedRevision: aWindow1.revision, values })
       // Reject one write at the actual opened JSON unit, then restore it. The real
@@ -187,7 +191,7 @@ async function main(phase) {
       const aSaved = await set(a, aWindow1, SESSION)
       assert.notEqual(aSaved.revision, aWindow1.revision)
       assert.equal(patchText(), initialPatch, 'session save must not write global Config')
-      await checkPresentation(a, SESSION, 'session', 'recommended', ['watch', 'watch', 'recommended'])
+      await checkPresentation(a, SESSION, 'session', 'low', ['urgent', 'low', 'low'])
       await checkPresentation(b, EXISTING, 'global', 'watch', ['watch', 'low', 'watch'])
       await rejectUnchanged(a, await describe(a), { action: 'set', expectedRevision: aWindow2.revision, values: SECOND })
       await rejectUnchanged(a, await describe(a), { action: 'clear', expectedRevision: aWindow2.revision })
@@ -196,8 +200,8 @@ async function main(phase) {
       const globalBefore = globalView()
       await ctx.settingsController.update(ns, SAVED, globalBefore.revision)
       checkStored(SAVED)
-      await checkPresentation(a, SESSION, 'session', 'recommended', ['watch', 'watch', 'recommended'])
-      await checkPresentation(b, SAVED, 'global', 'recommended', ['recommended', 'watch', 'watch'])
+      await checkPresentation(a, SESSION, 'session', 'low', ['urgent', 'low', 'low'])
+      await checkPresentation(b, SAVED_EFFECTIVE, 'global', 'watch', ['recommended', 'watch', 'watch'])
       const afterGlobalPatch = patchText()
       const beforeClear = await describe(a), cleared = await clear(a, beforeClear)
       assert.notEqual(cleared.revision, beforeClear.revision)
@@ -210,13 +214,13 @@ async function main(phase) {
       await rejectUnchanged(a, clearedAgain, { action: 'set', expectedRevision: cleared.revision, values: SECOND })
       await rejectUnchanged(a, clearedAgain, { action: 'clear', expectedRevision: cleared.revision })
       const final = await set(a, clearedAgain, SECOND)
-      await checkPresentation(a, SECOND, 'session', 'urgent', ['urgent', 'urgent', 'urgent'])
+      await checkPresentation(a, SECOND_EFFECTIVE, 'session', 'urgent', ['urgent', 'urgent', 'urgent'])
       await rejectUnchanged(a, final, { action: 'clear', expectedRevision: clearedAgain.revision })
-      await checkPresentation(b, SAVED, 'global', 'recommended', ['recommended', 'watch', 'watch'])
+      await checkPresentation(b, SAVED_EFFECTIVE, 'global', 'watch', ['recommended', 'watch', 'watch'])
       assert.ok(Object.values(storageText()).some(text => {
         const record = JSON.parse(text).record
         return record?.sessionId === a.session.id && !Object.hasOwn(record, 'cwd')
-          && JSON.stringify(record.values) === JSON.stringify(SECOND) && typeof record.revision === 'string'
+          && JSON.stringify(record.values) === JSON.stringify(SECOND_EFFECTIVE) && typeof record.revision === 'string'
       }), 'successful session save was not written to storage-json')
       fs.writeFileSync(proofPath, JSON.stringify({ ids, workspaces, setRevision: final.revision, staleRevision: clearedAgain.revision, pid: process.pid }))
     } else {
@@ -228,8 +232,8 @@ async function main(phase) {
       const before = await describe(a)
       if (phase === 'scope-restart') {
         assert.equal(before.revision, proof.setRevision, 'fresh process did not reload the same durable record')
-        await checkPresentation(a, SECOND, 'session', 'urgent', ['urgent', 'urgent', 'urgent'])
-        await checkPresentation(b, SAVED, 'global', 'recommended', ['recommended', 'watch', 'watch'])
+        await checkPresentation(a, SECOND_EFFECTIVE, 'session', 'urgent', ['urgent', 'urgent', 'urgent'])
+        await checkPresentation(b, SAVED_EFFECTIVE, 'global', 'watch', ['recommended', 'watch', 'watch'])
         await rejectUnchanged(a, before, { action: 'clear', expectedRevision: proof.staleRevision })
         const profileBefore = patchText(), cleared = await clear(a, before)
         assert.notEqual(cleared.revision, before.revision)
@@ -240,7 +244,7 @@ async function main(phase) {
       } else {
         assert.equal(before.revision, proof.clearRevision, 'restart lost the durable clear tombstone')
         await checkPresentation(a, SAVED, 'global', 'urgent', ['recommended', 'watch', 'urgent'])
-        await checkPresentation(b, SAVED, 'global', 'recommended', ['recommended', 'watch', 'watch'])
+        await checkPresentation(b, SAVED_EFFECTIVE, 'global', 'watch', ['recommended', 'watch', 'watch'])
         await rejectUnchanged(a, before, { action: 'set', expectedRevision: proof.setRevision, values: SESSION })
         const saved = await set(a, before, SESSION), cleared = await clear(a, saved)
         assert.notEqual(cleared.revision, before.revision, 'restart set/clear must not recreate the earlier empty revision')
