@@ -412,6 +412,31 @@ if (savedCache.lastCacheHit === undefined) delete state.lastCacheHit
 else state.lastCacheHit = savedCache.lastCacheHit
 state.lastInputTokens = savedCache.lastInputTokens
 
+// Preserve the old fork's fractional model-facing thresholds and keep the
+// actual ratio, cold hit, and boosted ratio consistent with exact assessment.
+const precisionState = { ...state }
+const precisionValues = { ...liveValues }
+Object.assign(liveValues, { turnsEnabled: false,
+  stepsWatch: 1000, stepsSoft: 2000, stepsUrgent: 3000,
+  contextWatch: 0.50125, contextSoft: 0.6025, contextUrgent: 0.85675,
+  contextTokensWatch: 200000, contextTokensSoft: 300000, contextTokensUrgent: 400000,
+  coldCacheBoost: 0.5 })
+Object.assign(state, { contextWindow: 10000, lastInputTokens: 6025, lastCacheHit: 1 })
+const preciseText = pressureContext.text({ session })
+assert.match(preciseText, /context="60\.25%"/)
+assert.match(preciseText, /signals: context 60\.25% /)
+assert.match(preciseText, /context>=50\.125%/)
+assert.match(preciseText, /context>=60\.25%/)
+assert.match(preciseText, /context>=85\.675%/)
+assert.match(preciseText, /level: recommended/)
+assert.equal(projection.wire.view(state).ratio, 0.6025)
+Object.assign(state, { lastInputTokens: 5000, lastCacheHit: 0.625 })
+assert.match(pressureContext.text({ session }), /cold cache 62\.5% hit; effective context 59\.375%/)
+assert.equal(projection.wire.view(state).effectiveRatio, 0.59375)
+Object.assign(state, precisionState)
+if (precisionState.lastCacheHit === undefined) delete state.lastCacheHit
+Object.assign(liveValues, precisionValues)
+
 // Model catalog and the /handoff command are exposed through ctx services.
 await new Promise((resolve) => setTimeout(resolve, 0))
 const catalogView = projection.wire.view(folded)

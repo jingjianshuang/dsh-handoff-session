@@ -176,6 +176,27 @@ async function verifyPressure(ctx, isRemoteJsonValue) {
   const block = refreshed.contexts.find(entry => entry.name === 'session-handoff-pressure')?.text
   assert.match(block, /^level: watch$/m, 'saved cold boost must affect the next admitted request without a new event')
   assert.doesNotMatch(block, /cold cache/)
+
+  // Model-facing percentages must not erase the fractional values saved by
+  // the editor; use native settings, Session usage, projection and refresh.
+  await controller.update(ns, { contextWatch: 0.50125, contextSoft: 0.6025,
+    contextUrgent: 0.85675, coldCacheBoost: 0.5 }, describe().revision)
+  const precise = await makeSession(ctx, { id: 'precise-ratio', turn: 1, steps: 1,
+    contextWindow: 10000, cacheReadTokens: 6025 })
+  const preciseAgent = { id: precise.id, session: precise, ctx }
+  const preciseRequest = { agent: preciseAgent, session: precise, scope: preciseAgent }
+  const preciseAssembly = await ctx.systemPrompt.assemble(preciseRequest)
+  const preciseWire = ctx.sessionProjections.getProjections(precise, [wireKey])
+  assert.equal(isRemoteJsonValue(preciseWire), true)
+  assert.equal(preciseWire.values[wireKey].ratio, 0.6025)
+  assert.equal(preciseWire.values[wireKey].level, 'recommended')
+  const preciseBlock = preciseAssembly.contexts.find(entry => entry.name === 'session-handoff-pressure')?.text
+  assert.match(preciseBlock, /context="60\.25%"/)
+  assert.match(preciseBlock, /signals: context 60\.25% /)
+  for (const percent of ['50.125%', '60.25%', '85.675%']) {
+    assert.ok(preciseBlock.includes(`context>=${percent}`), preciseBlock)
+  }
+  assert.match(preciseBlock, /automatic handoff is disabled/)
 }
 
 async function verifyNegativeZero(ctx, isRemoteJsonValue, patchPath) {

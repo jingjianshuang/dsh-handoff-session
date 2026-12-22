@@ -264,6 +264,10 @@ function higherLevel(level, candidate) {
   return LEVEL_RANK[candidate] > LEVEL_RANK[level] ? candidate : level
 }
 
+// Match the saved ratio rather than rounding fractional thresholds in the
+// model-facing prompt. Intl formats the percentage without a lossy * 100 step.
+const pressurePercent = new Intl.NumberFormat('en', { style: 'percent', maximumSignificantDigits: 21, useGrouping: false })
+
 /** Compute the current handoff pressure from the folded Session state. */
 function assess(state, config) {
   const ratio = state.contextWindow > 0 && state.lastInputTokens > 0 ? state.lastInputTokens / state.contextWindow : 0
@@ -282,10 +286,10 @@ function assess(state, config) {
   if (turnLevel !== 'low') signals.push(`turn ${state.turn} (${turnLevel})`)
   if (stepLevel !== 'low') signals.push(`step ${state.step} (${stepLevel})`)
   if (contextLevel !== 'low') {
-    signals.push(`context ${Math.round(ratio * 100)}% / ${formatTokens(tokenCount)} tokens (${contextLevel})`)
+    signals.push(`context ${pressurePercent.format(ratio)} / ${formatTokens(tokenCount)} tokens (${contextLevel})`)
   }
   if (ratio > 0 && effectiveRatio > ratio * 1.01) {
-    signals.push(`cold cache ${Math.round(cacheHit * 100)}% hit; effective context ${Math.round(effectiveRatio * 100)}%`)
+    signals.push(`cold cache ${pressurePercent.format(cacheHit)} hit; effective context ${pressurePercent.format(effectiveRatio)}`)
   }
   return { level, ratio, effectiveRatio, cacheHit, tokenCount, turnsEnabled, turnLevel, stepLevel, contextLevel, ratioLevel, tokenLevel, signals }
 }
@@ -293,11 +297,10 @@ function assess(state, config) {
 /** Build the model-facing pressure block. Empty string means "say nothing". */
 function pressureText(state, assessment, config) {
   if (state === undefined) return ''
-  const percent = Math.round(assessment.ratio * 100)
   const attributes = [
     `turn="${state.turn}"`,
     `step="${state.step}"`,
-    `context="${percent}%"`,
+    `context="${pressurePercent.format(assessment.ratio)}"`,
     `context_tokens="${state.lastInputTokens}${state.contextWindow > 0 ? `/${state.contextWindow}` : ''}"`,
     `cumulative_tokens="${formatTokens(state.totalTokens)}"`,
   ]
@@ -323,7 +326,7 @@ function pressureText(state, assessment, config) {
   }
   if (assessment.signals.length > 0) lines.push(`signals: ${assessment.signals.join(', ')}`)
   if (!assessment.turnsEnabled) lines.push('turn signal: disabled; turn count is informational only and does not contribute to pressure.')
-  lines.push(`thresholds: watch at ${assessment.turnsEnabled ? `turn>=${config.turnsWatch}, ` : ''}step>=${config.stepsWatch}, context>=${Math.round(config.contextWatch * 100)}% or ${formatTokens(config.contextTokensWatch)} tokens; recommended at ${assessment.turnsEnabled ? `turn>=${config.turnsSoft}, ` : ''}step>=${config.stepsSoft}, context>=${Math.round(config.contextSoft * 100)}% or ${formatTokens(config.contextTokensSoft)} tokens; urgent at ${assessment.turnsEnabled ? `turn>=${config.turnsUrgent}, ` : ''}step>=${config.stepsUrgent}, context>=${Math.round(config.contextUrgent * 100)}% or ${formatTokens(config.contextTokensUrgent)} tokens${config.coldCacheBoost > 0 ? '; a cold prompt cache tightens the effective context ratio' : ''}`)
+  lines.push(`thresholds: watch at ${assessment.turnsEnabled ? `turn>=${config.turnsWatch}, ` : ''}step>=${config.stepsWatch}, context>=${pressurePercent.format(config.contextWatch)} or ${formatTokens(config.contextTokensWatch)} tokens; recommended at ${assessment.turnsEnabled ? `turn>=${config.turnsSoft}, ` : ''}step>=${config.stepsSoft}, context>=${pressurePercent.format(config.contextSoft)} or ${formatTokens(config.contextTokensSoft)} tokens; urgent at ${assessment.turnsEnabled ? `turn>=${config.turnsUrgent}, ` : ''}step>=${config.stepsUrgent}, context>=${pressurePercent.format(config.contextUrgent)} or ${formatTokens(config.contextTokensUrgent)} tokens${config.coldCacheBoost > 0 ? '; a cold prompt cache tightens the effective context ratio' : ''}`)
   lines.push('</session-pressure>')
   return lines.join('\n')
 }
