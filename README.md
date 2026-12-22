@@ -10,6 +10,8 @@
 
 > 截图是按插件实际组件文案渲染的界面示意图，便于在市场里快速了解功能；实际界面使用 DSH 主题变量。
 
+> **fork 移植版 `0.10.1-thresholds.1`**：基于原作者 0.10.1 的提交 `1c58596f31e947b3b720aafd1b672a04fe6fecad`，保留 `/handoff`、模型/模式选择、编号标题、token 阈值、冷缓存修正和 `autoHandoff`，加入面板内编辑阈值、仅本会话/全局范围、恢复跟随全局及轮数压力开关。它不是 npm 官方发布包；上面的上游示意图也不是本移植版的视觉验收记录。移植及回退说明见 [移植说明](docs/threshold-migration.md)。
+
 ## 它解决什么
 
 - **长会话变笨之前交接**：轮数、步数、上下文比例、上下文 token 数任一过阈值即提示；上下文比例同时考虑冷 Prompt Cache（缓存命中低时更早交接）。
@@ -21,13 +23,11 @@
 
 ## 安装
 
-在插件市场搜索 **Session Handoff**（或 `dsh-handoff-session`）安装即可；也可以：
+安装原作者发布版，可在 DSH 插件市场搜索 **Session Handoff**（或 `dsh-handoff-session`）。全局 npm 安装本身不等于将插件安装进 DSH profile。
 
-```powershell
-npm install -g dsh-handoff-session
-```
+以上市场/npm 来源安装的是**原作者发布版**，不是本 fork 的附加功能。体验移植版请先在本源码目录运行 `npm ci --ignore-scripts`，再通过 **独立测试 profile** 的「插件 → 添加插件」选择该源码目录；不要直接替换日常 profile。详细步骤见 [本地试装与回退](docs/threshold-migration.md#本地试装与回退)。
 
-要求 DSH `>=0.2.0-rc.2 <0.4.0-0`。本地修改后可用链接安装 / 重启 DSH 生效。
+声明的兼容范围是 DSH `>=0.2.0-rc.2 <0.4.0-0`；本移植版的实际测试版本与未验证边界见 [移植说明](docs/threshold-migration.md)。本地修改源码后需按管理器提示重启/刷新该测试 profile，不保证自动 HMR。
 
 ## 使用
 
@@ -35,6 +35,7 @@ npm install -g dsh-handoff-session
 2. 也可以随时输入 `/handoff`，例如 `/handoff deepseek/deepseek-chat 先跑完回归再收尾`。
 3. 输入框下方状态条显示用量环、**会话交接** 与百分比。点击展开面板：
    - 看压力状态与三项指标；
+   - 展开「阈值设置」，选择「仅本会话」或「全局」，编辑后点击「保存」；
    - 选下个会话模式与模型（默认继承当前）；
    - 编辑本设备的交接提示词；
    - 点「现在交接」立即发起交接；交接成功后点「打开新会话」。
@@ -47,6 +48,7 @@ npm install -g dsh-handoff-session
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `turnsWatch/Soft/Urgent` | 10 / 20 / 30 | 轮数阈值 |
+| `turnsEnabled` | true | false 时轮数只显示、不参与压力；步数、上下文比例、token 信号仍生效 |
 | `stepsWatch/Soft/Urgent` | 250 / 500 / 900 | 累计步数阈值 |
 | `contextWatch/Soft/Urgent` | 0.40 / 0.60 / 0.85 | 上下文比例阈值 |
 | `contextTokensWatch/Soft/Urgent` | 48000 / 100000 / 160000 | 上下文 token 绝对阈值；大窗口模型也能在质量下降前交接 |
@@ -65,6 +67,17 @@ npm install -g dsh-handoff-session
 | `subagentTakeover` | true | 为未完成子智能体写自包含接手提示词 |
 | `subagentMaxItems` | 8 | 详细记录的子智能体数量上限（0..50） |
 | `subagentChars` | 900 | 每个子智能体任务/进度的字符上限 |
+
+### 面板阈值设置
+
+- **默认编辑仅本会话**。覆盖绑定稳定 Session ID，而不是工作目录或模型；切换会话后范围重新默认为本会话。交接、分叉和新建会话不会自动继承旧 ID 的覆盖。
+- **全局**修改影响此 profile 中所有跟随全局的会话；已经保存本会话覆盖的会话不会随之变化。面板展示当前生效来源；每个范围的草稿分别保留，切换范围不自动保存。
+- **保存才生效**。设置存于 Host，不使用浏览器 localStorage 保存阈值。只有保存成功后，压力显示及下一次请求的动态提示才使用新值；已发出的请求不会被追溯修改。
+- 本会话保存的是完整 **14 字段快照**：轮数/步数/上下文比例三档（9 项）、轮数开关、token 三档（3 项）及冷缓存修正系数。恢复跟随全局先暂存，点击保存才删除覆盖；取消恢复不写入。
+- 轮数、步数和 token 阈值为非负安全整数；比例输入为 0–100%，Host 存为 0–1；每组三档必须满足 Watch ≤ Soft ≤ Urgent；冷缓存系数范围 0–4。保存冲突或失败时保留草稿，重新载入前先确认是否舍弃。
+- 压力算法沿用新版：`有效比例 = 实际比例 × (1 + coldCacheBoost × (1 − 最近请求缓存命中率))`；比例等级与绝对 token 等级取较高者，再与步数和启用的轮数等级比较。用量环显示实际比例，不代表唯一触发依据。
+- 旧 fork 的 9/10 字段本会话记录按原存储位置读取；缺少轮数开关按 true，新增 token 三档按 48000/100000/160000、冷缓存系数按 0.5 补齐。它们是固定迁移默认值，不会随之后的全局修改变化；请检查一次并保存适合当前模型的值。
+- 缺少设置权限、命令服务或持久存储时，界面会显示不可用/只读，不把失败当成功；可用的全局编辑和交接功能不应被拖垮。
 
 ## 交接产物
 
@@ -94,6 +107,8 @@ node --check index.js
 node selftest.mjs          # selftest: ok
 node --check client.js
 node client-selftest.mjs   # client selftest: ok
+npm test                  # 上游逻辑回归 + 阈值 Client/存储单元测试
+npm run test:runtime      # 使用本机 DSH，独立临时 profile；需要安装路径与执行器环境变量
 ```
 
-历史验证与发版记录已拆到 `docs/`，保持 README 聚焦使用与配置。
+历史验证与发版记录已拆到 `docs/`，保持 README 聚焦使用与配置。Client 自测是逻辑测试，不是浏览器像素/权限交互验收；本次验证状态见 [移植说明](docs/threshold-migration.md)。本分支不修改原作者市场索引、不发布 npm，也不重写用户 fork 的原 `main`。

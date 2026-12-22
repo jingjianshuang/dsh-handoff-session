@@ -1,6 +1,6 @@
 {
   "name": "dsh-handoff-session",
-  "version": "0.10.1",
+  "version": "0.10.1-thresholds.1",
   "description": "Automatic session handoff for DeepSeek Harness before long sessions degrade: migrates subagents and unfinished tasks to a fresh Session, lets you pick or inherit the next model and agent preset, adds a /handoff command, token-aware pressure thresholds, a live usage ring, and a searchable transcript.",
   "type": "module",
   "license": "MIT",
@@ -21,6 +21,7 @@
   },
   "files": [
     "index.js",
+    "session-thresholds.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -31,6 +32,10 @@
     "README.md",
     "market/index.json"
   ],
+  "scripts": {
+    "test": "node selftest.mjs && node client-selftest.mjs && node threshold-client-selftest.mjs && node --test tests/session-thresholds.test.mjs",
+    "test:runtime": "node --test tests/runtime-settings.test.mjs"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -52,10 +57,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BlueOcean3214/dsh-handoff-session.git"
+    "url": "git+https://github.com/jingjianshuang/dsh-handoff-session.git"
   },
-  "homepage": "https://github.com/BlueOcean3214/dsh-handoff-session#readme",
+  "homepage": "https://github.com/jingjianshuang/dsh-handoff-session/tree/feat/threshold-panel-v010-20261222#readme",
   "bugs": {
-    "url": "https://github.com/BlueOcean3214/dsh-handoff-session/issues"
+    "url": "https://github.com/jingjianshuang/dsh-handoff-session/issues"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0"
   }
 }
