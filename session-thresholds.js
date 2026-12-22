@@ -2,9 +2,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 export const THRESHOLD_COMMAND = 'session-handoff-thresholds'
-const NUMERIC_THRESHOLD_FIELDS = Object.freeze(['turns', 'steps', 'context'].flatMap(metric =>
+const LEGACY_NUMERIC_FIELDS = Object.freeze(['turns', 'steps', 'context'].flatMap(metric =>
   ['Watch', 'Soft', 'Urgent'].map(tier => metric + tier)))
-export const THRESHOLD_FIELDS = Object.freeze([...NUMERIC_THRESHOLD_FIELDS, 'turnsEnabled'])
+const TOKEN_FIELDS = Object.freeze(['contextTokensWatch', 'contextTokensSoft', 'contextTokensUrgent'])
+export const THRESHOLD_FIELDS = Object.freeze([...LEGACY_NUMERIC_FIELDS, 'turnsEnabled', ...TOKEN_FIELDS, 'coldCacheBoost'])
+// Old records are frozen snapshots, not partial overrides. Always fill added
+// fields from fixed migration defaults rather than the current global config.
+const LEGACY_DEFAULTS = Object.freeze({ turnsEnabled: true,
+  contextTokensWatch: 48000, contextTokensSoft: 100000, contextTokensUrgent: 160000, coldCacheBoost: 0.5 })
 const MARKER = 'dsh-handoff-session/thresholds'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
@@ -15,27 +20,41 @@ function optionalService(ctx, name) {
   } catch { return undefined }
 }
 
-/** Accept legacy nine-field snapshots as enabled; reject coercion and unordered tiers. */
+/** Accept full fourteen-field snapshots or exact legacy nine/ten-field shapes. */
 export function validateThresholdSnapshot(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).some(key => !THRESHOLD_FIELDS.includes(key))
-    || Object.keys(value).length !== NUMERIC_THRESHOLD_FIELDS.length && Object.keys(value).length !== THRESHOLD_FIELDS.length) {
-    throw new Error('values must contain exactly nine numeric thresholds and optional turnsEnabled')
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('values must contain all fourteen thresholds or an exact legacy nine/ten-field snapshot')
+  }
+  const keys = Object.keys(value)
+  const legacy = keys.length === 9 || keys.length === 10
+  const allowed = legacy ? [...LEGACY_NUMERIC_FIELDS, 'turnsEnabled'] : THRESHOLD_FIELDS
+  if (keys.some(key => !allowed.includes(key))
+    || legacy && !LEGACY_NUMERIC_FIELDS.every(key => Object.hasOwn(value, key))
+    || !legacy && (keys.length !== THRESHOLD_FIELDS.length || !THRESHOLD_FIELDS.every(key => Object.hasOwn(value, key)))) {
+    throw new Error('values must contain all fourteen thresholds or an exact legacy nine/ten-field snapshot')
   }
   const result = {}
-  for (const key of NUMERIC_THRESHOLD_FIELDS) {
-    const number = value[key]
+  for (const key of [...LEGACY_NUMERIC_FIELDS, ...TOKEN_FIELDS]) {
+    const number = legacy && TOKEN_FIELDS.includes(key) ? LEGACY_DEFAULTS[key] : value[key]
+    const ratio = key.startsWith('context') && !key.startsWith('contextTokens')
     if (typeof number !== 'number' || !Number.isFinite(number)
-      || (key.startsWith('context') ? number < 0 || number > 1 : !Number.isSafeInteger(number) || number < 0)) {
-      throw new Error(`${key} must be ${key.startsWith('context') ? 'a number between 0 and 1' : 'a non-negative safe integer'}`)
+      || (ratio ? number < 0 || number > 1 : !Number.isSafeInteger(number) || number < 0)) {
+      throw new Error(`${key} must be ${ratio ? 'a number between 0 and 1' : 'a non-negative safe integer'}`)
     }
-    result[key] = number
+    // Old durable records may contain -0 even though the upstream config parser
+    // normally canonicalizes it. Keep every effective snapshot valid remote JSON.
+    result[key] = Object.is(number, -0) ? 0 : number
   }
   if (Object.hasOwn(value, 'turnsEnabled') && typeof value.turnsEnabled !== 'boolean') {
     throw new Error('turnsEnabled must be a boolean')
   }
-  result.turnsEnabled = value.turnsEnabled ?? true
-  for (const metric of ['turns', 'steps', 'context']) {
+  result.turnsEnabled = value.turnsEnabled ?? LEGACY_DEFAULTS.turnsEnabled
+  const boost = legacy ? LEGACY_DEFAULTS.coldCacheBoost : value.coldCacheBoost
+  if (typeof boost !== 'number' || !Number.isFinite(boost) || boost < 0 || boost > 4) {
+    throw new Error('coldCacheBoost must be a number between 0 and 4')
+  }
+  result.coldCacheBoost = Object.is(boost, -0) ? 0 : boost
+  for (const metric of ['turns', 'steps', 'context', 'contextTokens']) {
     if (!(result[metric + 'Watch'] <= result[metric + 'Soft'] && result[metric + 'Soft'] <= result[metric + 'Urgent'])) {
       throw new Error(`${metric} thresholds must satisfy Watch <= Soft <= Urgent`)
     }
@@ -53,7 +72,7 @@ function parseRecord(raw) {
     values: raw.values === null ? null : validateThresholdSnapshot(raw.values) }
 }
 
-/** Open the routed storage-domain facility; it owns durability, validated reads and write ordering. */
+/** Open the routed domain; it owns durability, validated reads and write ordering. */
 export async function createSessionThresholds(ctx, getGlobal) {
   const ns = ctx.fiber?.entry?.options?.id ?? null
   let domain, table, unavailableReason
@@ -63,8 +82,7 @@ export async function createSessionThresholds(ctx, getGlobal) {
     if (typeof ns !== 'string' || !ns) throw new Error('plugin settings namespace is unavailable')
     const storage = optionalService(ctx, 'storageDomain')
     if (typeof storage?.open !== 'function') throw new Error('DSH storageDomain service is unavailable')
-    // A structural DomainSpec is sufficient in JS: the facility validates every
-    // record through parse(), so the bundle needs no extra schema dependency.
+    // Preserve the old domain/table/key layout so existing overrides reopen.
     domain = await storage.open({
       name: `handoff_thresholds_${digest(ns).slice(0, 12)}`,
       version: 1,
@@ -126,7 +144,7 @@ export async function createSessionThresholds(ctx, getGlobal) {
     return { ...current, ok: false, code, message }
   }
 
-  /** The Client settings UI calls this through the scoped Host command. Successful put is the publication boundary. */
+  /** The receiving agent is the only target authority; a successful put publishes. */
   async function execute(agent, input) {
     const session = agent?.session
     if (!session) return failure('invalid-session', 'This operation requires the receiving agent Session.', session)
@@ -153,8 +171,7 @@ export async function createSessionThresholds(ctx, getGlobal) {
       const record = { version: 1, ns: current.ns, sessionId: current.sessionId,
         revision: randomUUID(), values: input.action === 'set' ? values : null }
       try {
-        // Clearing retains a durable version tombstone, preventing set/clear ABA
-        // and stale inherited drafts from becoming valid again after restart.
+        // Retain a durable tombstone to prevent set/clear ABA after restart.
         await table.put(digest([record.ns, record.sessionId]), record)
       } catch (error) { return failure('persistence-failed', `Session threshold save failed: ${String(error)}`, session) }
       return { ...describe(session), ok: true, marker: MARKER, action: input.action }

@@ -1,10 +1,12 @@
 // Two independent Client runtimes share only an in-memory settings controller.
+// Logic/contract tests only: hook/DOM stand-ins do not establish browser pixels.
 // Run with node threshold-client-selftest.mjs. No profile, server, or browser storage.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
 const ns = 'custom-handoff-entry'
+const additions = { contextTokensWatch: 48000, contextTokensSoft: 100000, contextTokensUrgent: 160000, coldCacheBoost: 0.5 }
 const initial = {
   turnsWatch: 100, turnsSoft: 150, turnsUrgent: 300,
   stepsWatch: 80, stepsSoft: 180, stepsUrgent: 280,
@@ -15,7 +17,7 @@ const initial = {
 // The wire snapshot never changes: in particular, publishing settings generates
 // no new projection event. The displayed whole percent would round down to 61%.
 const projection = {
-  settingsNs: ns, turn: 20, step: 71, ratio: 0.61, level: 'low',
+  settingsNs: ns, turn: 20, step: 71, ratio: 0.61249, tokenCount: 0, cacheHit: 1, level: 'low',
   metrics: [
     { id: 'turns', value: 20, watch: 1, soft: 2, urgent: 3, level: 'low', enabled: true },
     { id: 'steps', value: 71, watch: 1, soft: 2, urgent: 3, level: 'low' },
@@ -30,14 +32,17 @@ function makeHost() {
   const row = () => ({ ns, value: { ...value }, user: { ...value, turnsSoft: 999 }, revision, applies: 'live' })
   const sessionValues = new Map(), sessionRevisions = new Map(), sessionWrites = []
   const sessionRow = id => ({ version: 1, available: true, ns, sessionId: id,
-    source: sessionValues.has(id) ? 'session' : 'global', revision: sessionRevisions.get(id) ?? `global-${revision}`,
-    effective: { ...(sessionValues.get(id) ?? value) }, override: sessionValues.has(id) ? { ...sessionValues.get(id) } : null })
+    source: sessionValues.has(id) ? 'session' : 'global', revision: sessionRevisions.get(id) ?? `global-${revision}`, globalRevision: revision,
+    effective: { ...additions, ...(sessionValues.get(id) ?? value) }, override: sessionValues.has(id) ? { ...sessionValues.get(id) } : null })
   const invoke = async (id, input) => {
     const current = sessionRow(id)
     if (input.action === 'describe') return { ...current, ok: true, marker: 'dsh-handoff-session/thresholds', action: 'describe' }
     sessionWrites.push({ id, ...input })
     if (input.expectedRevision !== current.revision) return { ...current, ok: false, code: 'conflict', message: 'stale Session revision' }
-    if (input.action === 'set') sessionValues.set(id, { ...input.values })
+    if (input.action === 'set') {
+      assert.equal(Object.keys(input.values).length, 14, 'new Client session saves must send all fourteen fields')
+      sessionValues.set(id, { ...input.values })
+    }
     else if (input.action === 'clear') sessionValues.delete(id)
     sessionRevisions.set(id, `session-${id}-${sessionWrites.length}`)
     return { ...sessionRow(id), ok: true, marker: 'dsh-handoff-session/thresholds', action: input.action }
@@ -197,7 +202,7 @@ function page(host, lang = 'en', options = {}) {
       n.props.onChange({ target: { checked } }); await settle()
     },
     status: () => text(nodes().find(n => n.props.role === 'status')),
-    level: () => cls('dsh-handoff-pip').props['data-level'],
+    level: () => cls('dsh-handoff-ring').props['data-level'],
     metric: id => nodes().filter(n => n.props.className === 'dsh-handoff-metric')[['turns', 'steps', 'context'].indexOf(id)],
     close: () => { for (const cells of frames.values()) cleanup(cells); for (const dispose of disposers.reverse()) dispose?.() },
   }
@@ -219,10 +224,10 @@ await keys.open(false); await keys.outside(); assert.equal(keys.cls('dsh-handoff
 keys.close()
 
 const edgeHost = makeHost(); edgeHost.value.contextSoft = 0.6125
-const edgeView = { ...projection, metrics: projection.metrics.map(m => m.id === 'context' ? { ...m, value: 0.612499 } : m) }
+const edgeView = { ...projection, ratio: 0.612499, metrics: projection.metrics.map(m => m.id === 'context' ? { ...m, value: 0.612499 } : m) }
 const edgePage = page(edgeHost, 'en', { props: { useProjection: () => edgeView } }); await edgePage.open()
 assert.equal(edgePage.level(), 'watch')
-assert.equal(edgePage.text(edgePage.metric('context')), 'Context61.2499% / 61.25%', 'rounding up to a threshold must not contradict the color')
+assert.ok(edgePage.text(edgePage.metric('context')).startsWith('Context61.2499% / 61.25%'), 'rounding up to a threshold must not contradict the color')
 edgePage.close()
 
 const host = makeHost(), a = page(host), b = page(host), zh = page(host, 'zh'), racing = page(host)
@@ -231,14 +236,14 @@ assert.equal(a.button('Threshold settings').props['aria-expanded'], false)
 assert.equal(a.input('turnsSoft'), undefined)
 assert.equal(host.readCount, 0, 'threshold settings are lazy')
 await Promise.all([a.click(a.button('Threshold settings')), b.open(), zh.open(), racing.open()])
-assert.deepEqual(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').map(n => n.props.name), ['turnsSoft', 'stepsSoft', 'contextSoft'])
+assert.deepEqual(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').map(n => n.props.name), ['turnsSoft', 'stepsSoft', 'contextSoft', 'contextTokensSoft', 'coldCacheBoost'])
 assert.equal(a.input('turnsEnabled').props.checked, true)
 assert.equal(a.input('turnsSoft').props.value, '150') // resolved value, not user layer or stale wire
 assert.equal(a.level(), 'watch')
 assert.ok(zh.button('高级设置'))
 assert.equal(host.writes.length, 0)
 await a.click(a.button('Advanced'))
-assert.equal(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').length, 9)
+assert.equal(a.nodes().filter(n => n.type === 'input' && n.props.type === 'text').length, 13)
 for (const [key, input] of [['turnsSoft', '3.5'], ['turnsSoft', '9007199254740992'], ['turnsSoft', '-1'], ['stepsSoft', ''], ['contextSoft', 'NaN'], ['contextSoft', 'Infinity'], ['contextSoft', '100.1'], ['contextSoft', '-0.1'], ['contextSoft', '1e-999'], ['contextSoft', '1e-323'], ['contextSoft', '100.000000000000001']]) {
   await a.change(key, input)
   assert.equal(a.input(key).props['aria-invalid'], true, key + ' ' + input)
@@ -273,7 +278,7 @@ assert.deepEqual(host.writes, [{ target: ns, patch: { turnsSoft: 200, contextSof
 assert.equal(host.value.handoffPrompt, initial.handoffPrompt)
 assert.equal(host.value.includeTranscript, true)
 assert.equal(a.level(), 'recommended', 'write answer refreshes before any invalidation or projection event')
-assert.equal(a.text(a.metric('context')), 'Context61.249% / 61.2%')
+assert.ok(a.text(a.metric('context')).startsWith('Context61.249% / 61.2%'))
 assert.match(a.cls('dsh-handoff-bar').props.title, /Context 61\.249%/)
 assert.ok(a.nodes().filter(n => n.props.className === 'dsh-handoff-fill')[2].props.style.background.includes('warn'))
 assert.match(a.text(a.cls('dsh-handoff-status-copy')), /Handoff recommended/)
@@ -448,7 +453,7 @@ await scoped.change('contextSoft', '60')
 await scoped.toggle('turnsEnabled', false)
 assert.equal(scopeHost.sessionWrites.length, 0, 'editing either scope does not write before Save')
 await scoped.click(scoped.button('Save thresholds'))
-assert.deepEqual(scopeHost.sessionWrites.at(-1), { id: 'session-A', action: 'set', expectedRevision: 'global-0', values: { ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))), turnsWatch: 10, turnsSoft: 175, contextSoft: 0.6, turnsEnabled: false } })
+assert.deepEqual(scopeHost.sessionWrites.at(-1), { id: 'session-A', action: 'set', expectedRevision: 'global-0', values: { ...additions, ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))), turnsWatch: 10, turnsSoft: 175, contextSoft: 0.6, turnsEnabled: false } })
 assert.equal(scopeHost.sessionValues.get('session-A').contextSoft, 0.6)
 assert.equal(scopeHost.value.contextSoft, 0.68, 'session save never writes the global configuration')
 assert.equal(scoped.level(), 'recommended', 'the edited session follows the saved override immediately through context pressure')
@@ -504,7 +509,216 @@ await globalToggle.click(globalToggle.button('Save thresholds'))
 assert.deepEqual(globalToggleHost.writes.at(-1).patch, { turnsEnabled: false })
 assert.equal(globalToggle.level(), 'low', 'global toggle updates the effective inherited pressure immediately')
 assert.equal(globalToggleHost.value.turnsEnabled, false)
-for (const p of [a, b, zh, racing, ro, viewOnly, denied, noSessionAccess, sessionOnly, unavailableSession, scoped, sessionC, turnOnly, globalToggle]) p.close()
+
+// A newer descriptor must beat old cached global/session reads immediately,
+// even with command ACL denied or a refresh held. Conversely a write answer
+// must beat an unchanged (old) descriptor before the next projection event.
+const freshnessHost = makeHost()
+let freshnessWire = freshnessHost.wire('freshness', 0.5), releaseFreshness
+const freshness = page(freshnessHost, 'en', { props: { sessionId: 'freshness', useAccess: () => true, useProjection: () => freshnessWire } })
+await freshness.open()
+await freshness.selectScope('global')
+assert.equal(freshness.level(), 'low')
+freshnessHost.commands.execute = async () => { await new Promise(resolve => { releaseFreshness = resolve }); return ok({ result: { kind: 'success', text: JSON.stringify({ ...freshnessWire.sessionThresholds, ok: true }) } }) }
+freshnessWire = { ...freshnessWire, sessionThresholds: { ...freshnessWire.sessionThresholds, revision: 'new-global-descriptor',
+  effective: { ...freshnessWire.sessionThresholds.effective, contextWatch: 0.1, contextSoft: 0.2, contextUrgent: 0.3 } } }
+await freshness.redraw()
+assert.equal(freshness.level(), 'urgent', 'new global descriptor wins while prior global/session caches are stale')
+releaseFreshness(); await freshness.settle()
+assert.equal(freshness.level(), 'urgent')
+const noCommandFreshnessHost = makeHost()
+let noCommandWire = noCommandFreshnessHost.wire('no-command-freshness', 0.5)
+const noCommandFreshness = page(noCommandFreshnessHost, 'en', { props: { sessionId: 'no-command-freshness', useAccess: () => false, useProjection: () => noCommandWire } })
+await noCommandFreshness.open()
+assert.equal(noCommandFreshness.level(), 'low')
+noCommandWire = { ...noCommandWire, sessionThresholds: { ...noCommandWire.sessionThresholds, revision: 'new-global-no-command',
+  globalRevision: 1, effective: { ...noCommandWire.sessionThresholds.effective, contextWatch: 0.1, contextSoft: 0.2, contextUrgent: 0.3 } } }
+await noCommandFreshness.redraw()
+assert.equal(noCommandFreshness.level(), 'urgent', 'projection freshness does not require command ACL')
+const olderNoCommandWire = noCommandFreshnessHost.wire('no-command-freshness', 0.5)
+noCommandWire = olderNoCommandWire
+await noCommandFreshness.redraw()
+assert.equal(noCommandFreshness.level(), 'urgent', 'a previously observed older descriptor cannot replace the newest descriptor')
+noCommandWire = { ...olderNoCommandWire, sessionThresholds: { ...olderNoCommandWire.sessionThresholds, revision: 'unseen-older-global', globalRevision: 0 } }
+await noCommandFreshness.redraw()
+assert.equal(noCommandFreshness.level(), 'urgent', 'numeric global revision rejects an unseen older global descriptor')
+
+const sourceChangeHost = makeHost(); sourceChangeHost.sessionValues.set('source-change', { ...additions, ...initial, contextWatch: 0.1, contextSoft: 0.2, contextUrgent: 0.3 })
+sourceChangeHost.sessionRevisions.set('source-change', 'old-session-override')
+let sourceChangeWire = sourceChangeHost.wire('source-change', 0.5)
+const sourceChange = page(sourceChangeHost, 'en', { props: { sessionId: 'source-change', useAccess: () => true, useProjection: () => sourceChangeWire } })
+await sourceChange.open()
+assert.equal(sourceChange.level(), 'urgent')
+sourceChangeWire = { ...sourceChangeWire, sessionThresholds: { ...sourceChangeWire.sessionThresholds, source: 'global', revision: 'fresh-cleared', override: null,
+  effective: { ...additions, ...initial }, globalRevision: 0 } }
+await sourceChange.redraw()
+assert.equal(sourceChange.level(), 'low', 'a new clear projection wins over a repeatedly returned old cached session revision')
+sourceChangeWire = { ...sourceChangeWire, sessionThresholds: { ...sourceChangeWire.sessionThresholds, source: 'session', revision: 'fresh-set',
+  effective: { ...additions, ...initial, contextWatch: 0.1, contextSoft: 0.2, contextUrgent: 0.3 } } }
+await sourceChange.redraw()
+assert.equal(sourceChange.level(), 'urgent', 'a new set projection wins over the old cached clear/session revision')
+
+const epochHost = makeHost(); epochHost.sessionValues.set('epoch', { ...additions, ...initial, contextWatch: 0.1, contextSoft: 0.2, contextUrgent: 0.3 })
+epochHost.sessionRevisions.set('epoch', 'same-token-across-reset')
+let epochWire = epochHost.wire('epoch', 0.5)
+const epochPage = page(epochHost, 'en', { props: { sessionId: 'epoch', useAccess: () => true, useProjection: () => epochWire } })
+await epochPage.open()
+assert.equal(epochPage.level(), 'urgent')
+epochHost.sessionValues.delete('epoch')
+epochWire = { ...epochHost.wire('epoch', 0.5), sessionThresholds: { ...epochHost.wire('epoch', 0.5).sessionThresholds, source: 'global', revision: 'same-token-across-reset' } }
+for (const reset of epochHost.resets) reset()
+await epochPage.settle()
+assert.equal(epochPage.level(), 'low', 'connection epoch resets projection histories even when the opaque revision is reused')
+
+// Token pressure wins over a low raw ratio, including before opening settings.
+// Even a Host projection with stale pre-save values must be recomputed from the
+// saved fourteen-field row, never from a form draft or the old metric.value.
+const tokenHost = makeHost()
+const tokenProjection = () => ({ ...tokenHost.wire('tokens', 0.1), tokenCount: 160000, cacheHit: 1, effectiveRatio: 0.9 })
+const tokenPage = page(tokenHost, 'en', { props: { sessionId: 'tokens', useAccess: () => true, useProjection: tokenProjection } })
+await tokenPage.settle()
+assert.equal(tokenPage.level(), 'urgent', '160k tokens are urgent even when raw context is 10%')
+assert.match(tokenPage.text(tokenPage.cls('dsh-handoff-pct')), /10%.*160000 tokens/)
+await tokenPage.open()
+assert.match(tokenPage.text(tokenPage.metric('context')), /Raw ratio: 10%/)
+assert.match(tokenPage.text(tokenPage.metric('context')), /Effective ratio \(cold-cache boost\): 10%/)
+assert.match(tokenPage.text(tokenPage.metric('context')), /Context tokens: 160000 \/ 100000.*Token pressure: Handoff soon/)
+assert.match(tokenPage.text(tokenPage.metric('context')), /Last request cache hit: 100%/)
+assert.equal(tokenPage.input('contextTokensSoft').props.value, '100000', 'global legacy additions resolve to fixed defaults')
+await tokenPage.change('contextTokensSoft', '160001')
+assert.equal(tokenPage.input('contextTokensSoft').props['aria-invalid'], true, 'token order is validated against token urgent, not ratio urgent')
+await tokenPage.change('contextTokensSoft', '100000')
+await tokenPage.click(tokenPage.button('Advanced'))
+for (const bad of ['-1', '1.5', '1e5', '9007199254740992', 'NaN', '']) {
+  await tokenPage.change('contextTokensUrgent', bad)
+  assert.equal(tokenPage.input('contextTokensUrgent').props['aria-invalid'], true, 'invalid token threshold: ' + bad)
+}
+await tokenPage.change('contextTokensUrgent', '200000')
+assert.equal(tokenPage.level(), 'urgent', 'token edits are drafts until saved')
+await tokenPage.click(tokenPage.button('Save thresholds'))
+assert.equal(tokenPage.level(), 'recommended', 'saved token threshold takes effect without a new projection')
+assert.equal(tokenPage.nodes().filter(n => n.props.className === 'dsh-handoff-marker')[2].props.title, 'Suggested at 100000 tokens', 'context marker uses the dominating token signal')
+assert.equal(tokenHost.sessionWrites.at(-1).values.contextTokensUrgent, 200000)
+assert.equal(tokenHost.sessionWrites.at(-1).values.coldCacheBoost, 0.5)
+assert.equal(tokenHost.sessionWrites.at(-1).values.contextTokensSoft, 100000)
+assert.equal(tokenHost.value.contextTokensUrgent, undefined, 'session token writes do not mutate global settings')
+const markerHost = makeHost()
+const markerPage = page(markerHost, 'en', { props: { sessionId: 'marker', useAccess: () => true,
+  useProjection: () => ({ ...markerHost.wire('marker', 0.1), tokenCount: 100000, cacheHit: 1 }) } })
+await markerPage.open()
+assert.equal(markerPage.level(), 'recommended')
+assert.equal(markerPage.nodes().filter(n => n.props.className === 'dsh-handoff-fill')[2].props.style.width, '63%')
+assert.equal(markerPage.nodes().filter(n => n.props.className === 'dsh-handoff-marker')[2].props.style.left, '63%', 'token Soft ties its corresponding marker')
+
+// Cold-cache coefficient edits do not change active pressure until Save, then
+// effectiveRatio = rawRatio * (1 + coefficient * (1 - cacheHit)).
+const coldHost = makeHost()
+const cold = page(coldHost, 'en', { props: { sessionId: 'cold', useAccess: () => true,
+  useProjection: () => ({ ...coldHost.wire('cold', 0.5), tokenCount: 1000, cacheHit: 0, effectiveRatio: 0.5 }) } })
+await cold.open()
+assert.equal(cold.level(), 'recommended', 'cold cache turns 50% raw into 75% effective')
+assert.match(cold.text(cold.metric('context')), /Raw ratio: 50%.*Effective ratio \(cold-cache boost\): 75%/)
+for (const bad of ['', '-0.1', '4.1', 'NaN', 'Infinity', '1e-999', '0.500000000000000001']) {
+  await cold.change('coldCacheBoost', bad)
+  assert.equal(cold.input('coldCacheBoost').props['aria-invalid'], true, 'invalid coefficient: ' + bad)
+  assert.ok(cold.button('Save thresholds').props.disabled)
+  assert.doesNotMatch(cold.text(cold.cls('dsh-handoff-thresholds')), /Check the invalid values in Advanced/, 'visible coefficient error is not misreported as a hidden Advanced tier')
+}
+await cold.change('coldCacheBoost', '0')
+assert.equal(cold.level(), 'recommended', 'coefficient draft cannot suppress active cold-cache pressure')
+await cold.click(cold.button('Save thresholds'))
+assert.equal(cold.level(), 'low')
+assert.match(cold.text(cold.metric('context')), /Effective ratio \(cold-cache boost\): 50%/)
+await cold.change('coldCacheBoost', '4')
+await cold.click(cold.button('Save thresholds'))
+assert.equal(cold.level(), 'urgent')
+assert.match(cold.text(cold.metric('context')), /Effective ratio \(cold-cache boost\): 250%/)
+assert.equal(cold.nodes().filter(n => n.props.className === 'dsh-handoff-fill')[2].props.style.width, '100%')
+await cold.selectScope('global')
+await cold.change('coldCacheBoost', '0')
+await cold.click(cold.button('Save thresholds'))
+assert.deepEqual(coldHost.writes.at(-1).patch, { coldCacheBoost: 0 })
+assert.equal(cold.level(), 'urgent', 'a global coefficient save does not replace the active session override')
+await cold.selectScope('session')
+await cold.click(cold.button('Follow global settings…'))
+await cold.click(cold.button('Save: follow global'))
+assert.equal(cold.level(), 'low', 'clear adopts the latest global coefficient')
+
+// Defaults are allowed only for missing new global fields. Invalid present
+// values and incomplete version-1 Session descriptors cannot be silently fixed.
+const malformedPages = []
+for (const key of Object.keys(additions)) {
+  const malformedHost = makeHost(); malformedHost.value[key] = null
+  const malformed = page(malformedHost); await malformed.open()
+  assert.match(malformed.status(), /unavailable/)
+  assert.equal(malformed.input('turnsSoft'), undefined)
+  malformedPages.push(malformed)
+}
+const incompleteHost = makeHost()
+incompleteHost.commands.execute = async () => ok({ result: { kind: 'success', text: JSON.stringify({ ...incompleteHost.wire('missing').sessionThresholds,
+  ok: true, effective: { ...initial } }) } })
+const incomplete = page(incompleteHost, 'en', { props: { sessionId: 'missing', useAccess: () => true,
+  useProjection: () => incompleteHost.wire('missing') } })
+await incomplete.open()
+assert.match(incomplete.status(), /unavailable/)
+assert.equal(incomplete.input('contextTokensSoft'), undefined, 'version-1 descriptor missing new fields is rejected')
+assert.equal(incompleteHost.sessionWrites.length, 0)
+
+// A manual action remains available when automatic handoff is disabled. The
+// request is an InputActions operation, not a threshold command or settings RPC.
+const manualHost = makeHost(); let manualDraft = '', manualSubmits = 0
+const manual = page(manualHost, 'en', { props: { useProjection: () => ({ ...projection, autoHandoff: false }),
+  inputActions: { setDraft: text => { manualDraft = text }, submit: () => { manualSubmits++ } } } })
+await manual.open(false)
+await manual.click(manual.nodes().find(n => n.props.className === 'dsh-handoff-button dsh-handoff-button-primary'))
+assert.match(manualDraft, /Please perform the session handoff now/)
+assert.equal(manualSubmits, 1)
+assert.equal(manualHost.writes.length + manualHost.sessionWrites.length, 0)
+
+// Exercise the REAL shared-target access function (not an alternate IO mock)
+// with a committed r1 response held until r2 has already been confirmed. Test
+// exposure exists only in this evaluated test source, never the shipped module.
+let accessDefinition
+const accessSource = source.replace('return {\n      // Only the slot registry', 'return { __testSessionAccess: createSessionThresholdAccess,\n      // Only the slot registry')
+assert.notEqual(accessSource, source)
+new Function('window', accessSource)({ __ModuleLoader__: { load: value => { accessDefinition = value } } })
+const accessFace = accessDefinition.factory(() => ({}))
+const raceDisposers = [], raceResets = new Set()
+let raceRevision = 0, raceValues = { ...additions, ...Object.fromEntries(Object.entries(initial).filter(([key]) => !['handoffPrompt', 'includeTranscript'].includes(key))) }, releaseOldWrite
+const raceRow = () => ({ version: 1, available: true, ok: true, ns, sessionId: 'shared-target', source: 'session',
+  revision: `opaque-r${raceRevision}`, globalRevision: 0, effective: { ...raceValues }, override: { ...raceValues } })
+const raceCtx = {
+  effect: fn => raceDisposers.push(fn()),
+  on: (_, fn) => { raceResets.add(fn); return () => raceResets.delete(fn) },
+  get: key => key === 'remote.commands' ? { async execute(_, line) {
+    const input = JSON.parse(line.slice('/session-handoff-thresholds '.length))
+    if (input.action === 'set') {
+      assert.equal(input.expectedRevision, `opaque-r${raceRevision}`)
+      raceValues = { ...input.values }; raceRevision++
+    }
+    const answer = ok({ result: { kind: 'success', text: JSON.stringify(raceRow()) } })
+    if (input.action === 'set' && raceRevision === 1) await new Promise(resolve => { releaseOldWrite = resolve })
+    return answer
+  } } : undefined,
+}
+const sharedAccess = accessFace.__testSessionAccess(raceCtx), sharedTarget = JSON.stringify([ns, 'shared-target'])
+const raceBase = await sharedAccess.read(sharedTarget)
+const oldWrite = sharedAccess.update(sharedTarget, { turnsSoft: 175 }, raceBase.revision, raceBase).then(value => ({ value }), error => ({ error }))
+await new Promise(resolve => setImmediate(resolve))
+const committedR1 = await sharedAccess.read(sharedTarget)
+assert.equal(committedR1.values.turnsSoft, 175)
+const newerWrite = await sharedAccess.update(sharedTarget, { turnsSoft: 180 }, committedR1.revision, committedR1)
+assert.equal(newerWrite.values.turnsSoft, 180)
+releaseOldWrite()
+const oldWriteOutcome = await oldWrite
+assert.equal(oldWriteOutcome.error?.code, 'session-thresholds/conflict', 'superseded successful Host write does not report UI success or clear original draft')
+assert.equal(sharedAccess.cached(sharedTarget).revision, 'opaque-r2')
+assert.equal(sharedAccess.cached(sharedTarget).values.turnsSoft, 180, 'late r1 write cannot roll shared cache back from r2')
+for (const dispose of raceDisposers.reverse()) dispose?.()
+assert.equal(raceResets.size, 0)
+
+for (const p of [a, b, zh, racing, ro, viewOnly, denied, noSessionAccess, sessionOnly, unavailableSession, scoped, sessionC, turnOnly, globalToggle,
+  tokenPage, markerPage, cold, incomplete, manual, freshness, noCommandFreshness, sourceChange, epochPage, ...malformedPages]) p.close()
 scopeHost.listeners.clear(); scopeHost.resets.clear()
 assert.equal(host.listeners.size, 0); assert.equal(host.resets.size, 0)
-console.log('threshold client selftest: ok (global/session scope drafts, save/restore, cross-session isolation, validation, CAS/conflict, live pressure, ACL fallback)')
+console.log('threshold client selftest: ok (14-field global/session drafts, save/restore, isolation, precision, CAS/conflict, stale projection/late-write guards, tokens/cold-cache live pressure, legacy validation, ACL/manual fallback; logic only)')

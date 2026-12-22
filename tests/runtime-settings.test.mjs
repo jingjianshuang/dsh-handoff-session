@@ -1,5 +1,5 @@
 // Run: node --test tests/runtime-settings.test.mjs
-// DSH_INSTALL_DIR: installed @deepseek-ai/dsh directory (must be 0.3.0-rc.2).
+// DSH_INSTALL_DIR: installed @deepseek-ai/dsh directory (must be 0.3.0-rc.4).
 // DSH_NODE_EXECUTABLE: the Desktop Electron executable for app.asar, or Node for an unpacked install.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -35,17 +35,33 @@ function runIsolatedPhases(fixtureName, phases) {
       })
       assert.ifError(run.error)
       assert.equal(run.status, 0, `${phase}: ${run.stderr}\n${run.stdout}`)
-      assert.match(run.stdout, new RegExp(`verified ${phase} on 0\\.3\\.0-rc\\.2`), 'child did not reach its final assertion')
+      assert.match(run.stdout, new RegExp(`verified ${phase} on 0\\.3\\.0-rc\\.4`), 'child did not reach its final assertion')
     }
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   }
 }
 
-test('rc.2 profile settings persist, reject stale saves, and drive the next request and projection', () => {
+test('rc.4 fourteen-field profile settings persist, reject stale saves, and refresh request/projection', () => {
   runIsolatedPhases('settings-host.cjs', ['save', 'restart'])
 })
 
-test('rc.2 session threshold scope isolates two sessions, rejects stale windows and ABA, and survives process restart', () => {
+test('rc.4 session snapshots isolate sessions, reject stale windows/storage failure/ABA, and restart', () => {
   runIsolatedPhases('session-settings-host.cjs', ['scope-save', 'scope-restart', 'scope-restart-cleared'])
+})
+
+test('rc.4 migrates actual on-disk nine/ten-field version-one records, then preserves snapshots/tombstones across restart', () => {
+  runIsolatedPhases('session-settings-host.cjs', ['legacy-save', 'legacy-restart', 'legacy-restart-cleared'])
+})
+
+test('rc.4 model pressure uses absolute tokens, cold-cache ratios, and disabled turns without enabling automatic handoff', () => {
+  runIsolatedPhases('settings-host.cjs', ['pressure'])
+})
+
+test('rc.4 rejects negative-zero global edits and keeps actual Remote projections valid', () => {
+  runIsolatedPhases('settings-host.cjs', ['negative-zero'])
+})
+
+test('rc.4 canonicalizes literal negative-zero legacy/full records and scoped commands across restart', () => {
+  runIsolatedPhases('session-settings-host.cjs', ['negative-zero-save', 'negative-zero-restart'])
 })

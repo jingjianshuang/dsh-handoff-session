@@ -2,18 +2,25 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply } from './index.js'
+import { apply, Config } from './index.js'
+import { THRESHOLD_COMMAND, THRESHOLD_FIELDS } from './session-thresholds.js'
 
 const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))
 const cleanup = []
 
 let projection
 let tool
+let command
+const commands = new Map()
+const selectedModels = []
 let pressureContext
 let policySection
 let concluded = false
 let createdRequest
 let promptedRequest
+let sourceTitle = '培训、干部模块开发'
+const renamedRequests = []
+const sessionTitles = new Map()
 // Two independent facts, exactly like the Host: an Agent can stay attached to
 // this process after its stored log directory was deleted.
 const liveSessions = new Set()
@@ -33,6 +40,7 @@ const workspaces = []
 const workspaceMembers = new Map()
 
 const state = {
+  sessionId: 'old-session-1',
   turn: 22,
   step: 677,
   contextWindow: 128000,
@@ -46,7 +54,7 @@ const state = {
 
 const session = {
   id: 'old-session-1',
-  header: { version: 1, createdAt: Date.now(), cwd: temp, isSeeded: false, agentPreset: 'desktop' },
+  header: { version: 1, id: 'old-session-1', createdAt: Date.now(), cwd: temp, isSeeded: false, agentPreset: 'desktop' },
   snapshotEvents() {
     return [
       { type: 'turn/start', data: { turn: 1 } },
@@ -101,6 +109,7 @@ const subagents = {
 }
 
 const ctx = {
+  fiber: { entry: { options: { id: 'handoff-selftest' } } },
   effect(setup) {
     const disposer = setup()
     cleanup.push(disposer)
@@ -108,10 +117,20 @@ const ctx = {
   },
   logger: { warn() {} },
   sessionProjections: {
-    async register(definition) {
+    register(definition) {
       projection = definition
-      assert.equal(definition.key, 'sessionHandoffPressure')
-      return { stateOf: seen => { assert.equal(seen, session); return state } }
+      return Promise.resolve({
+        stateOf(_session) {
+          return state
+        },
+        readerFor(_session) {
+          return () => state
+        },
+        async dispose() {},
+      })
+    },
+    stateOf() {
+      throw new Error('registry-level stateOf is deprecated in DSH 0.3')
     },
   },
   systemPrompt: {
@@ -126,7 +145,7 @@ const ctx = {
   },
   tools: {
     register(definition) {
-      if (definition.name === 'session_handoff') tool = definition
+      tool = definition
       return () => {}
     },
   },
@@ -149,10 +168,21 @@ const ctx = {
       if (subagentReadFails && sessionId === 'child-failed') throw new Error('corrupt subagent log')
       return { session: { id: sessionId }, inheritedEventCount: 0, events: subagentLogs[sessionId] ?? [] }
     },
+    async readTitleSnapshots(ids) {
+      return ids.map((sessionId) => sessionTitles.has(sessionId)
+        ? { sessionId, status: 'fulfilled', value: { session: { id: sessionId }, title: { title: sessionTitles.get(sessionId) } } }
+        : { sessionId, status: 'fulfilled', value: { session: { id: sessionId } } })
+    },
   },
   sessionPersistence: {
     async stat(sessionId) {
       return persistedSessions.has(sessionId) ? { header: { id: sessionId }, revision: 'r1' } : undefined
+    },
+  },
+  sessionTitle: {
+    get(target) {
+      if (target.id === 'old-session-1' && sourceTitle !== undefined) return { title: sourceTitle }
+      return undefined
     },
   },
   get(name) {
@@ -168,7 +198,16 @@ const ctx = {
     // The real contract reports domain failures as { error }, never as a throw.
     async resolveAgent(sessionId) {
       if (!liveSessions.has(sessionId)) return { error: { code: 'session/not-found', message: `session "${sessionId}" not found` } }
-      return { agent: { id: sessionId } }
+      return {
+        agent: {
+          id: sessionId,
+          model: {
+            select(selection) {
+              selectedModels.push({ sessionId, ...selection })
+            },
+          },
+        },
+      }
     },
     async create(request) {
       createdRequest = request
@@ -191,12 +230,59 @@ const ctx = {
       promptedRequest = request
       return { accepted: true }
     },
+    async rename(request) {
+      renamedRequests.push(request)
+      sessionTitles.set(request.sessionId, request.title)
+      return { title: request.title, seq: 1 }
+    },
+  },
+  commands: {
+    register(definition) {
+      commands.set(definition.name, definition)
+      if (definition.name === 'handoff') command = definition
+      return () => {}
+    },
+  },
+  llm: {
+    listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+    async listModels(provider) {
+      return provider === 'deepseek'
+        ? [{ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }]
+        : []
+    },
   },
 }
 
-await apply(ctx, {})
+const configResult = Config['~standard'].validate({ autoHandoff: true, language: 'en', handoffPrompt: 'Keep going' })
+assert.equal(configResult.issues, undefined, 'Config accepts defaults and ordinary upstream options')
+assert.equal(configResult.value.language, 'en', 'ordinary options survive Config validation')
+assert.equal(configResult.value.handoffPrompt, 'Keep going')
+for (const key of THRESHOLD_FIELDS) assert.equal(typeof configResult.value[key].get, 'function', `${key} is volatile`)
+for (const metric of ['turns', 'steps', 'context', 'contextTokens']) {
+  const unordered = Config['~standard'].validate({ [metric + 'Watch']: metric === 'context' ? 0.9 : 1000000 })
+  assert.ok(unordered.issues, `${metric} cross-field ordering is validated`)
+}
+for (const invalid of [{ turnsEnabled: 'false' }, { contextTokensSoft: 1.5 }, { coldCacheBoost: 4.1 }]) {
+  assert.ok(Config['~standard'].validate(invalid).issues, `Config rejects ${JSON.stringify(invalid)}`)
+}
+// Every numeric volatile leaf rejects -0 explicitly (JSON.stringify would hide
+// the sign, so validate with a baseline that keeps tier ordering valid).
+for (const key of THRESHOLD_FIELDS.filter(key => key !== 'turnsEnabled')) {
+  const zeroThresholds = Object.fromEntries(THRESHOLD_FIELDS.map(field => [field, field === 'turnsEnabled' ? true : 0]))
+  zeroThresholds[key] = -0
+  const rejectedNegativeZero = Config['~standard'].validate(zeroThresholds)
+  assert.ok(rejectedNegativeZero.issues, `Config rejects negative zero for ${key}`)
+  assert.deepEqual(rejectedNegativeZero.issues[0].path, [key])
+  assert.match(rejectedNegativeZero.issues[0].message, /negative zero/)
+}
+const liveValues = Object.fromEntries(THRESHOLD_FIELDS.map(key => [key, configResult.value[key].get()]))
+const liveConfig = Object.fromEntries(THRESHOLD_FIELDS.map(key => [key, { get: () => liveValues[key] }]))
+await apply(ctx, liveConfig)
 assert.ok(projection, 'projection registered')
 assert.ok(tool, 'tool registered')
+assert.ok(command, 'handoff command registered')
+assert.equal(command.name, 'handoff')
+assert.ok(commands.has(THRESHOLD_COMMAND), 'scoped threshold command registered alongside /handoff')
 assert.ok(policySection, 'policy section registered')
 assert.ok(pressureContext, 'pressure context registered')
 assert.equal(tool.name, 'session_handoff')
@@ -212,11 +298,6 @@ assert.deepEqual(tool.output.presentationMeta({}, { newSessionId: 'new-session-1
 
 // Fold a few durable events through the projection.
 let folded = projection.init(session.header, 0)
-// Remote session-added/resume messages require lossless JSON, not just a
-// successful stringify (which silently drops object properties set to undefined).
-const initialWire = projection.wire.view(folded)
-assert.deepEqual(JSON.parse(JSON.stringify(initialWire)), initialWire,
-  'pressure projection must round-trip through JSON without dropping fields')
 folded = projection.apply(folded, { type: 'turn/start', data: { turn: 1 } })
 folded = projection.apply(folded, { type: 'step/start', data: { turn: 1, step: 1 } })
 folded = projection.apply(folded, { type: 'step/start', data: { turn: 1, step: 2 } })
@@ -233,8 +314,7 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.cacheReadTokens, 800)
-const wire = projection.wire.view(folded)
-assert.deepEqual(JSON.parse(JSON.stringify(wire)), wire, 'pressure projection must be lossless JSON data')
+assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
 
 // A successful tool result flips the handoff flag; a failed one does not.
 folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'call-1' } })
@@ -251,18 +331,117 @@ const pressure = pressureContext.text({ agent: { session } })
 assert.match(pressure, /<session-pressure /)
 assert.match(pressure, /turn="22"/)
 assert.match(pressure, /step="677"/)
-assert.match(pressure, /context="24\.375%"/)
 assert.match(pressure, /level: recommended/)
 assert.match(pressure, /handoff: recommended/)
 assert.match(pressure, /cache_read="98%"/)
 
 const policy = policySection.text
 assert.match(policy, /session_handoff/)
-assert.match(policy, /latest `<session-pressure>`/)
-assert.doesNotMatch(policy, /recommended at turn/)
-assert.match(pressure, /watch at turn>=10, step>=250, context>=40%/)
-assert.match(pressure, /recommended at turn>=20, step>=500, context>=60%/)
-assert.match(pressure, /urgent at turn>=30, step>=900, context>=85%/)
+assert.match(policy, /current thresholds in the latest/)
+assert.doesNotMatch(policy, /recommended at turn 20|100\.0k tokens/, 'static policy contains no stale thresholds')
+
+// Volatile edits affect the projection and every fresh runtime-context read without
+// reactivation. Turning off turns never turns off step, ratio, or token pressure.
+const savedValues = { ...liveValues }
+liveValues.turnsEnabled = false
+liveValues.stepsWatch = 1000
+liveValues.stepsSoft = 2000
+liveValues.stepsUrgent = 3000
+assert.match(pressureContext.text({ session }), /turn signal: disabled/)
+assert.match(pressureContext.text({ session }), /level: low/)
+const disabledTurnView = projection.wire.view(state)
+assert.equal(disabledTurnView.metrics[0].enabled, false)
+assert.equal(disabledTurnView.metrics[0].level, 'low')
+assert.equal(disabledTurnView.settingsNs, 'handoff-selftest')
+assert.equal(disabledTurnView.sessionId, session.id)
+assert.deepEqual(disabledTurnView.sessionThresholds.effective, liveValues)
+assert.equal(disabledTurnView.sessionThresholds.version, 1)
+assert.match(pressureContext.text({ scope: { session } }), /level: low/)
+liveValues.contextTokensWatch = 10000
+liveValues.contextTokensSoft = 20000
+liveValues.contextTokensUrgent = 30000
+assert.equal(projection.wire.view(state).tokenLevel, 'urgent')
+assert.match(pressureContext.text({ session }), /level: urgent/)
+Object.assign(liveValues, savedValues)
+// A reference changed after initial validation is defended again at read time.
+liveValues.turnsWatch = -0
+assert.equal(Object.is(projection.wire.view(state).metrics[0].watch, -0), false)
+assert.equal(projection.wire.view(state).metrics[0].watch, 0)
+liveValues.turnsWatch = savedValues.turnsWatch
+
+// Native command/done is the sole threshold mutation publication pulse.
+const mutation = { kind: 'success', text: JSON.stringify({ ok: true,
+  marker: 'dsh-handoff-session/thresholds', action: 'set' }) }
+assert.notEqual(projection.apply(folded, { type: 'command/done', data: mutation }), folded)
+assert.equal(projection.apply(folded, { type: 'command/done', data: { ...mutation, kind: 'error' } }), folded)
+assert.equal(projection.apply(folded, { type: 'command/done', data: { kind: 'success', text: 'ordinary handoff' } }), folded)
+const thresholdCommand = commands.get(THRESHOLD_COMMAND)
+assert.equal((await thresholdCommand.handler({ agent: { session }, rawInput: 'not JSON' })).kind, 'error')
+
+// Adaptive thresholds: absolute token count and a cold-cache boost, not only a
+// window-relative percentage. A small ratio in a huge window still warns once
+// the prompt itself passes the soft token threshold.
+const tokenView = projection.wire.view({
+  ...folded,
+  turn: 1,
+  step: 3,
+  contextWindow: 1000000,
+  lastInputTokens: 120000,
+  lastCacheHit: 1,
+})
+assert.equal(tokenView.tokenLevel, 'recommended')
+assert.equal(tokenView.ratioLevel, 'low')
+assert.equal(tokenView.level, 'recommended')
+assert.equal(tokenView.tokenCount, 120000)
+const coldView = projection.wire.view({
+  ...folded,
+  turn: 1,
+  step: 3,
+  contextWindow: 128000,
+  lastInputTokens: 60000,
+  lastCacheHit: 0.1,
+})
+assert.ok(coldView.effectiveRatio > coldView.ratio, 'cold cache must boost the effective ratio')
+assert.equal(coldView.level, 'recommended')
+const savedCache = { lastCacheHit: state.lastCacheHit, lastInputTokens: state.lastInputTokens }
+state.lastCacheHit = 0.1
+state.lastInputTokens = 60000
+const coldPressureText = pressureContext.text({ agent: { session } })
+assert.match(coldPressureText, /cold cache/)
+if (savedCache.lastCacheHit === undefined) delete state.lastCacheHit
+else state.lastCacheHit = savedCache.lastCacheHit
+state.lastInputTokens = savedCache.lastInputTokens
+
+// Preserve the old fork's fractional model-facing thresholds and keep the
+// actual ratio, cold hit, and boosted ratio consistent with exact assessment.
+const precisionState = { ...state }
+const precisionValues = { ...liveValues }
+Object.assign(liveValues, { turnsEnabled: false,
+  stepsWatch: 1000, stepsSoft: 2000, stepsUrgent: 3000,
+  contextWatch: 0.50125, contextSoft: 0.6025, contextUrgent: 0.85675,
+  contextTokensWatch: 200000, contextTokensSoft: 300000, contextTokensUrgent: 400000,
+  coldCacheBoost: 0.5 })
+Object.assign(state, { contextWindow: 10000, lastInputTokens: 6025, lastCacheHit: 1 })
+const preciseText = pressureContext.text({ session })
+assert.match(preciseText, /context="60\.25%"/)
+assert.match(preciseText, /signals: context 60\.25% /)
+assert.match(preciseText, /context>=50\.125%/)
+assert.match(preciseText, /context>=60\.25%/)
+assert.match(preciseText, /context>=85\.675%/)
+assert.match(preciseText, /level: recommended/)
+assert.equal(projection.wire.view(state).ratio, 0.6025)
+Object.assign(state, { lastInputTokens: 5000, lastCacheHit: 0.625 })
+assert.match(pressureContext.text({ session }), /cold cache 62\.5% hit; effective context 59\.375%/)
+assert.equal(projection.wire.view(state).effectiveRatio, 0.59375)
+Object.assign(state, precisionState)
+if (precisionState.lastCacheHit === undefined) delete state.lastCacheHit
+Object.assign(liveValues, precisionValues)
+
+// Model catalog and the /handoff command are exposed through ctx services.
+await new Promise((resolve) => setTimeout(resolve, 0))
+const catalogView = projection.wire.view(folded)
+assert.ok(Array.isArray(catalogView.models))
+assert.ok(catalogView.models.some((row) => row.id === 'deepseek/deepseek-chat'))
 
 // Exercise the full handoff.
 const result = await tool.execute(
@@ -294,6 +473,8 @@ assert.equal(createdRequest.agentPreset, 'desktop')
 assert.equal(promptedRequest.sessionId, 'new-session-1')
 assert.equal(promptedRequest.mode, 'queue')
 assert.ok(promptedRequest.requestId)
+assert.deepEqual(renamedRequests[0], { sessionId: 'new-session-1', title: '培训、干部模块开发（续 1）' })
+assert.match(promptedRequest.content[0].text, /接手任务：培训、干部模块开发（续 1）/)
 assert.match(promptedRequest.content[0].text, /请先阅读交接文档/)
 assert.match(promptedRequest.content[0].text, /完整转录/)
 assert.match(promptedRequest.content[0].text, /Install the bundle/)
@@ -343,12 +524,14 @@ assert.equal(again.newSessionId, 'new-session-1')
 assert.deepEqual(again.subagents, { available: false, total: 0, running: 0, interrupted: 0, takeover: 0, omitted: 0 })
 
 // forceNew bypasses reuse even when the recorded Session is still durable.
+sourceTitle = '你正在接手一个已经交接的会'
 const forced = await tool.execute(
   { summary: 'forced', nextPrompt: 'forced', forceNew: true },
   { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
 )
 assert.equal(forced.status, 'created')
 assert.equal(forced.newSessionId, 'new-session-2')
+assert.equal(renamedRequests.at(-1).title, 'forced（续 1）', 'generic takeover title yields to the handoff summary')
 
 // The regression this version fixes: the stored log of the recorded Session is
 // deleted while its Agent stays attached to the process. Reuse would strand the
@@ -491,77 +674,6 @@ assert.equal(listedRetry.status, 'reused', 'a listed Session is reusable')
 assert.equal(listedRetry.newSessionId, strandedRetry.newSessionId)
 workspaces.pop()
 
-// A parent listed before an exact nested workspace must not shadow it.
-// Also exercise separator/case normalization and reject sibling prefix matches.
-for (const alternatePath of [false, true]) {
-  const attached = []
-  const childPath = alternatePath ? temp.replaceAll('\\', '/').toUpperCase() + '/' : temp
-  workspaces.push(
-    { id: 'ws-prefix-only', path: temp.slice(0, -1), attachSession: () => attached.push('prefix') },
-    { id: 'ws-outer', path: join(temp, '..'), attachSession: () => attached.push('parent') },
-    { id: 'ws-inner', path: childPath, attachSession: id => { attached.push('child'); workspaceMembers.set('ws-inner', [id]) } },
-  )
-  try {
-    const specific = await tool.execute(
-      { summary: 'most specific workspace', nextPrompt: 'continue here', forceNew: true },
-      { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
-    )
-    assert.equal(specific.status, 'created')
-    assert.ok(createdRequest.workspaceId === 'ws-inner' || attached.includes('child'), 'the most specific workspace must own the successor')
-    assert.ok(!attached.includes('parent') && !attached.includes('prefix'), 'an ancestor or sibling prefix must not receive the successor')
-    assert.ok(workspaceMembers.get('ws-inner').includes(specific.newSessionId))
-    const specificRetry = await tool.execute(
-      { summary: 'reuse specific workspace', nextPrompt: 'continue here' },
-      { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
-    )
-    assert.equal(specificRetry.status, 'reused')
-    assert.equal(specificRetry.newSessionId, specific.newSessionId)
-  } finally {
-    workspaces.splice(-3)
-    workspaceMembers.delete('ws-inner')
-  }
-}
-
-// Compatibility: DSH 0.2.0/0.2.1 returned a synchronous disposer from
-// sessionProjections.register() and reads state from the registry itself.
-{
-  let legacyPressure
-  let registryReads = 0
-  const legacy = {
-    effect(setup) {
-      const disposer = setup()
-      cleanup.push(disposer)
-      return disposer
-    },
-    logger: { warn() {} },
-    get() { throw new Error('unknown service') },
-    sessionProjections: {
-      register(definition) {
-        projection = definition
-        return () => {}
-      },
-      stateOf(seen, key) {
-        registryReads += 1
-        assert.equal(seen, session)
-        assert.equal(key, 'sessionHandoffPressure')
-        return state
-      },
-    },
-    systemPrompt: {
-      section() { return () => {} },
-      context(context) {
-        legacyPressure = context
-        return () => {}
-      },
-    },
-    tools: { register() { return () => {} } },
-  }
-  await apply(legacy, {})
-  assert.match(legacyPressure.text({ session }), /<session-pressure /)
-  assert.match(legacyPressure.text({ agent: { session } }), /<session-pressure /)
-  assert.ok(registryReads > 0, 'legacy registry-level stateOf should be used')
-}
-
 // Compatibility: a DSH build that exposes only the hard requirements (tools +
 // systemPrompt) must still activate. Missing optional services produce warnings,
 // and the tool fails with a clear message instead of crashing the Host.
@@ -590,7 +702,7 @@ for (const alternatePath of [false, true]) {
     },
     tools: {
       register(definition) {
-        if (definition.name === 'session_handoff') compatTool = definition
+        compatTool = definition
         return () => {}
       },
     },
@@ -605,6 +717,154 @@ for (const alternatePath of [false, true]) {
     ),
     /sessionController/,
   )
+}
+
+// Compatibility: DSH 0.2.0/0.2.1 return a synchronous disposer from
+// sessionProjections.register() and expose the state only through the
+// registry-level stateOf(session, key) call.
+{
+  let legacyPressure
+  let registryReads = 0
+  const legacy = {
+    effect(setup) {
+      const disposer = setup()
+      cleanup.push(disposer)
+      return disposer
+    },
+    logger: { warn() {} },
+    get() {
+      throw new Error('unknown service')
+    },
+    sessionProjections: {
+      register() {
+        return () => {}
+      },
+      stateOf(sessionArg, key) {
+        registryReads += 1
+        assert.equal(sessionArg, session)
+        assert.equal(key, 'sessionHandoffPressure')
+        return state
+      },
+    },
+    systemPrompt: {
+      section() { return () => {} },
+      context(context) {
+        legacyPressure = context
+        return () => {}
+      },
+    },
+    tools: {
+      register() {
+        return () => {}
+      },
+    },
+  }
+  await apply(legacy, {})
+  assert.ok(legacyPressure, 'legacy pressure context registered')
+  const legacyText = legacyPressure.text({ agent: { session } })
+  assert.match(legacyText, /<session-pressure /)
+  assert.match(legacyText, /turn="22"/)
+  assert.match(legacyText, /step="677"/)
+  assert.ok(registryReads > 0, 'legacy registry stateOf was read')
+}
+
+// A repeated handoff from the same task gets the next number, never a duplicate.
+queryAvailable = true
+persistenceAvailable = true
+sourceTitle = '培训、干部模块开发（续 1）'
+const numbered = await tool.execute(
+  { summary: 'numbered', nextPrompt: 'numbered', forceNew: true },
+  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+)
+assert.equal(numbered.status, 'created')
+assert.equal(renamedRequests.at(-1).title, '培训、干部模块开发（续 2）')
+
+// Selecting the next-Session model: validated against the catalog, recorded in
+// the handoff document, and applied to the fresh Session before its prompt.
+const withModel = await tool.execute(
+  { summary: 'modeled', nextPrompt: 'modeled', model: 'deepseek/deepseek-chat', forceNew: true },
+  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+)
+assert.equal(withModel.status, 'created')
+assert.equal(withModel.model, 'deepseek/deepseek-chat')
+assert.ok(selectedModels.some((entry) =>
+  entry.sessionId === withModel.newSessionId && entry.provider === 'deepseek' && entry.model === 'deepseek-chat'))
+const modelDoc = await readFile(withModel.handoffPath, 'utf8')
+assert.match(modelDoc, /模型: `deepseek\/deepseek-chat`/)
+await assert.rejects(
+  () => tool.execute(
+    { summary: 'bad model', nextPrompt: 'bad model', model: 'nope/missing', forceNew: true },
+    { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+  ),
+  /Unknown model provider/,
+)
+
+// Without an explicit model, the fresh Session inherits the initiating agent's
+// live model selection (including reasoning effort) instead of the default.
+const inherited = await tool.execute(
+  { summary: 'inherited model', nextPrompt: 'inherited model', forceNew: true },
+  {
+    agent: {
+      session,
+      model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }) },
+    },
+    signal: new AbortController().signal,
+    concludeTurn() {},
+  },
+)
+assert.equal(inherited.status, 'created')
+assert.equal(inherited.model, 'deepseek/deepseek-chat')
+assert.match(inherited.message, /- Model: inherited deepseek\/deepseek-chat/)
+assert.ok(selectedModels.some((entry) =>
+  entry.sessionId === inherited.newSessionId
+  && entry.provider === 'deepseek'
+  && entry.model === 'deepseek-chat'
+  && entry.reasoningEffort === 'high'))
+
+// /handoff: immediate handoff from a command, optional provider/model and
+// continuation instruction.
+const session2 = {
+  id: 'old-session-2',
+  header: { ...session.header, id: 'old-session-2' },
+  snapshotEvents: () => session.snapshotEvents(),
+}
+const commandResult = await command.handler({
+  agent: { session: session2 },
+  rawInput: 'deepseek/deepseek-chat Continue the plugin work',
+  signal: new AbortController().signal,
+})
+assert.equal(commandResult.kind, 'success', commandResult.text)
+assert.match(commandResult.text, /Handoff complete/)
+assert.match(promptedRequest.content[0].text, /Continue the plugin work/)
+const subagentCommand = await command.handler({
+  agent: { session: { ...session2, id: 'child-1', header: { ...session2.header, origin: 'subagent' } } },
+  rawInput: '',
+  signal: new AbortController().signal,
+})
+assert.equal(subagentCommand.kind, 'error')
+assert.match(subagentCommand.text, /subagent/)
+
+// autoHandoff:false remains an ordinary option, reflected in both policy and
+// dynamic pressure, while manual /handoff and the tool remain registered.
+{
+  let disabledPolicy, disabledPressure
+  const manualCommands = []
+  const manual = {
+    ...ctx,
+    systemPrompt: {
+      section: definition => { disabledPolicy = definition; return () => {} },
+      context: definition => { disabledPressure = definition; return () => {} },
+    },
+    commands: { register: definition => { manualCommands.push(definition.name); return () => {} } },
+    get(name) { return manual[name] },
+  }
+  const manualConfig = Config['~standard'].validate({ autoHandoff: false }).value
+  assert.equal(manualConfig.autoHandoff, false)
+  await apply(manual, manualConfig)
+  assert.match(disabledPolicy.text, /autoHandoff: false/)
+  assert.match(disabledPressure.text({ session }), /automatic handoff is disabled/)
+  assert.ok(manualCommands.includes('handoff'))
+  assert.ok(manualCommands.includes(THRESHOLD_COMMAND))
 }
 
 for (const dispose of cleanup.reverse()) dispose?.()

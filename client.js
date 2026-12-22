@@ -7,8 +7,8 @@
  * off. The primary action puts a handoff request into the composer and sends
  * it, so the model can decide the exact checkpoint itself.
  *
- * Session metrics come from the projection; threshold edits use the optional
- * DSH settings controller. Manual handoff still goes through InputActions.
+ * Session metrics come from the projection. Threshold edits use optional
+ * Remote settings and scoped commands; manual handoff uses InputActions.
  */
 
 window.__ModuleLoader__.load({
@@ -47,8 +47,6 @@ window.__ModuleLoader__.load({
         urgentDesc: '上下文已经很重，建议尽快收尾当前动作并交接。',
         context: '上下文',
         turns: '轮数',
-        turnsEnabled: '启用轮数压力信号',
-        turnsDisabled: '仅显示；不参与压力等级',
         steps: '步数',
         mode: '下个会话模式',
         modeInherit: '继承当前模式',
@@ -56,7 +54,42 @@ window.__ModuleLoader__.load({
         modeBroken: '（不可用）',
         modeDefault: '默认',
         modePrompt: '下个会话模式：{name}（agentPreset: "{id}"）。请在调用 session_handoff 时把 agentPreset 设为 "{id}"。',
+        model: '下个会话模型',
+        modelInherit: '继承当前模型',
+        modelHint: '新会话用这个模型启动',
+        modelNone: '暂无可用模型',
+        modelPrompt: '下个会话模型：{model}。请在调用 session_handoff 时把 model 设为 "{model}"。',
         threshold: '建议阈值',
+        step1: '写入交接文档',
+        step2: '开启新会话',
+        step3: '自动继续工作',
+        later: '稍后',
+        now: '现在交接',
+        early: '提前交接',
+        handoff: '交接中…',
+        done: '已交接',
+        doneDesc: '本会话已完成交接，新会话已就绪。',
+        openNew: '打开新会话',
+        autoOpened: '已自动切换到新会话',
+        sent: '已发送交接指令',
+        noData: '等待会话数据…',
+        open: '查看',
+        close: '关闭',
+        aria: '会话交接状态',
+        note: '点击后会发送一条交接指令；模型会先判断当前是否处于可安全停下的检查点。',
+        unavailable: '当前会话不可输入，无法发起交接。',
+        handoffPrompt: '当前会话压力等级：{level}（上下文 {pct}，{turn} 轮，{step} 步）。请现在执行会话交接：先判断当前是否处于可安全停下的检查点；如果是，就写一份完整交接文档并调用 session_handoff 开启新会话；如果不是，请说明还差哪一步，完成后再交接。',
+        promptTitle: '交接提示词',
+        promptEdit: '编辑',
+        promptCollapse: '收起',
+        promptHint: '可用占位符：{level} 当前等级、{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
+        promptSourceDefault: '当前使用内置默认文案，点「编辑」可以改。',
+        promptSourceCustom: '当前使用你自定义的文案（只保存在这台设备）。',
+        promptSourceConfig: '当前使用插件配置里的文案，点「编辑」可在这台设备上覆盖。',
+        promptSave: '保存',
+        promptReset: '恢复默认',
+        turnsEnabled: '启用轮数压力信号',
+        turnsDisabled: '仅显示；不参与压力等级',
         thresholdTitle: '阈值设置',
         thresholdWatch: '观察',
         thresholdSoft: '建议',
@@ -98,34 +131,14 @@ window.__ModuleLoader__.load({
         thresholdPercentError: '请输入 0 到 100 之间的有限百分数。',
         thresholdPrecisionError: '无法准确保存此百分数，请减少有效数字或调整数值。',
         thresholdOrderError: '观察 ≤ 建议 ≤ 紧急',
-        step1: '写入交接文档',
-        step2: '开启新会话',
-        step3: '自动继续工作',
-        later: '稍后',
-        now: '现在交接',
-        early: '提前交接',
-        handoff: '交接中…',
-        done: '已交接',
-        doneDesc: '本会话已完成交接，新会话已就绪。',
-        openNew: '打开新会话',
-        autoOpened: '已自动切换到新会话',
-        sent: '已发送交接指令',
-        noData: '等待会话数据…',
-        open: '查看',
-        close: '关闭',
-        aria: '会话交接状态',
-        note: '点击后会发送一条交接指令；模型会先判断当前是否处于可安全停下的检查点。',
-        unavailable: '当前会话不可输入，无法发起交接。',
-        handoffPrompt: '当前会话压力等级：{level}（上下文 {pct}，{turn} 轮，{step} 步）。请现在执行会话交接：先判断当前是否处于可安全停下的检查点；如果是，就写一份完整交接文档并调用 session_handoff 开启新会话；如果不是，请说明还差哪一步，完成后再交接。',
-        promptTitle: '交接提示词',
-        promptEdit: '编辑',
-        promptCollapse: '收起',
-        promptHint: '可用占位符：{level} 当前等级、{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
-        promptSourceDefault: '当前使用内置默认文案，点「编辑」可以改。',
-        promptSourceCustom: '当前使用你自定义的文案（只保存在这台设备）。',
-        promptSourceConfig: '当前使用插件配置里的文案，点「编辑」可在这台设备上覆盖。',
-        promptSave: '保存',
-        promptReset: '恢复默认',
+        contextTokens: '上下文 tokens',
+        contextRaw: '原始占比',
+        contextEffective: '有效占比（含冷缓存放大）',
+        contextTokenSignal: 'token 压力',
+        cacheHit: '上次请求缓存命中',
+        coldCacheBoost: '冷缓存放大系数',
+        coldCacheHint: '有效占比 = 原始占比 × (1 + 系数 × (1 − 缓存命中率))；上下文等级取有效占比与 token 压力中的较高值。',
+        thresholdBoostError: '请输入 0 到 4 之间的有限数值。',
       },
       en: {
         title: 'Session handoff',
@@ -140,8 +153,6 @@ window.__ModuleLoader__.load({
         urgentDesc: 'Context is heavy. Wrap up the current atomic step and hand off soon.',
         context: 'Context',
         turns: 'Turns',
-        turnsEnabled: 'Use turns as a pressure signal',
-        turnsDisabled: 'Display only; excluded from pressure level',
         steps: 'Steps',
         mode: 'Next session mode',
         modeInherit: 'Inherit current mode',
@@ -149,7 +160,42 @@ window.__ModuleLoader__.load({
         modeBroken: ' (unavailable)',
         modeDefault: 'default',
         modePrompt: 'Next session mode: {name} (agentPreset: "{id}"). When calling session_handoff, set agentPreset to "{id}".',
+        model: 'Next session model',
+        modelInherit: 'Inherit current model',
+        modelHint: 'The fresh session starts with this model',
+        modelNone: 'No models available',
+        modelPrompt: 'Next session model: {model}. When calling session_handoff, set model to "{model}".',
         threshold: 'Suggested at',
+        step1: 'Write the handoff',
+        step2: 'Open a fresh session',
+        step3: 'Continue automatically',
+        later: 'Later',
+        now: 'Hand off now',
+        early: 'Hand off early',
+        handoff: 'Handing off…',
+        done: 'Handed off',
+        doneDesc: 'This conversation handed off and the new session is ready.',
+        openNew: 'Open new session',
+        autoOpened: 'Switched to the new session',
+        sent: 'Handoff request sent',
+        noData: 'Waiting for session data…',
+        open: 'Details',
+        close: 'Close',
+        aria: 'Session handoff status',
+        note: 'Clicking sends a handoff request. The model first checks whether this is a safe checkpoint.',
+        unavailable: 'This session cannot accept input right now.',
+        handoffPrompt: 'Current session pressure: {level} (context {pct}, {turn} turns, {step} steps). Please perform the session handoff now: first decide whether this is a safe checkpoint. If it is, write a complete handoff and call session_handoff to open a fresh session. If not, state exactly what remains, finish it, then hand off.',
+        promptTitle: 'Handoff instruction',
+        promptEdit: 'Edit',
+        promptCollapse: 'Close',
+        promptHint: 'Placeholders: {level}, {pct}, {turn}, {step}. Leave it empty to use the built-in wording.',
+        promptSourceDefault: 'Using the built-in wording. Edit it to make the request your own.',
+        promptSourceCustom: 'Using your custom wording (saved on this device only).',
+        promptSourceConfig: 'Using the wording from the plugin config. Edit it to override on this device.',
+        promptSave: 'Save',
+        promptReset: 'Reset',
+        turnsEnabled: 'Use turns as a pressure signal',
+        turnsDisabled: 'Display only; excluded from pressure level',
         thresholdTitle: 'Threshold settings',
         thresholdWatch: 'Watch',
         thresholdSoft: 'Recommended',
@@ -191,34 +237,14 @@ window.__ModuleLoader__.load({
         thresholdPercentError: 'Enter a finite percentage from 0 to 100.',
         thresholdPrecisionError: 'This percentage cannot be stored exactly. Use fewer digits or a different value.',
         thresholdOrderError: 'Watch ≤ recommended ≤ urgent',
-        step1: 'Write the handoff',
-        step2: 'Open a fresh session',
-        step3: 'Continue automatically',
-        later: 'Later',
-        now: 'Hand off now',
-        early: 'Hand off early',
-        handoff: 'Handing off…',
-        done: 'Handed off',
-        doneDesc: 'This conversation handed off and the new session is ready.',
-        openNew: 'Open new session',
-        autoOpened: 'Switched to the new session',
-        sent: 'Handoff request sent',
-        noData: 'Waiting for session data…',
-        open: 'Details',
-        close: 'Close',
-        aria: 'Session handoff status',
-        note: 'Clicking sends a handoff request. The model first checks whether this is a safe checkpoint.',
-        unavailable: 'This session cannot accept input right now.',
-        handoffPrompt: 'Current session pressure: {level} (context {pct}, {turn} turns, {step} steps). Please perform the session handoff now: first decide whether this is a safe checkpoint. If it is, write a complete handoff and call session_handoff to open a fresh session. If not, state exactly what remains, finish it, then hand off.',
-        promptTitle: 'Handoff instruction',
-        promptEdit: 'Edit',
-        promptCollapse: 'Close',
-        promptHint: 'Placeholders: {level}, {pct}, {turn}, {step}. Leave it empty to use the built-in wording.',
-        promptSourceDefault: 'Using the built-in wording. Edit it to make the request your own.',
-        promptSourceCustom: 'Using your custom wording (saved on this device only).',
-        promptSourceConfig: 'Using the wording from the plugin config. Edit it to override on this device.',
-        promptSave: 'Save',
-        promptReset: 'Reset',
+        contextTokens: 'Context tokens',
+        contextRaw: 'Raw ratio',
+        contextEffective: 'Effective ratio (cold-cache boost)',
+        contextTokenSignal: 'Token pressure',
+        cacheHit: 'Last request cache hit',
+        coldCacheBoost: 'Cold-cache boost coefficient',
+        coldCacheHint: 'Effective ratio = raw ratio × (1 + coefficient × (1 − cache hit)); context pressure uses the higher of effective-ratio and token pressure.',
+        thresholdBoostError: 'Enter a finite value from 0 to 4.',
       },
     }
 
@@ -281,7 +307,14 @@ window.__ModuleLoader__.load({
     }
 
     const METRICS = ['turns', 'steps', 'context']
+    const THRESHOLD_GROUPS = [...METRICS, 'contextTokens']
     const TIERS = ['Watch', 'Soft', 'Urgent']
+    // Only newly added fields are defaulted on legacy GLOBAL snapshots. A
+    // version-1 session descriptor must supply the complete effective contract.
+    const LEGACY_ADDITIONS = { contextTokensWatch: 48000, contextTokensSoft: 100000, contextTokensUrgent: 160000, coldCacheBoost: 0.5 }
+    // Compare confirmations across global/session IO in this page without
+    // interpreting opaque Session revisions or depending on wall-clock ticks.
+    let thresholdConfirmation = 0
 
     // Shift the shortest decimal representation, so 0.29 is shown as 29,
     // not 28.999999999999996. Do not round fractional percentage thresholds.
@@ -307,22 +340,26 @@ window.__ModuleLoader__.load({
 
     // A form always starts from a resolved namespace view, never localStorage,
     // the provider's raw user layer, or hard-coded plugin defaults.
-    function thresholdRow(row, ns) {
+    function thresholdRow(row, ns, legacy = true) {
       if (row?.ns !== ns || !Number.isSafeInteger(row.revision) || row.revision < 0) throw new Error('invalid settings revision')
       const values = {}
-      for (const id of METRICS) {
+      for (const id of THRESHOLD_GROUPS) {
         for (const tier of TIERS) {
           const key = id + tier
-          const n = row.value?.[key]
+          const n = row.value?.[key] === undefined && legacy ? LEGACY_ADDITIONS[key] : row.value?.[key]
           if (!(id === 'context' ? Number.isFinite(n) && n >= 0 && n <= 1 : Number.isSafeInteger(n) && n >= 0)) {
             throw new Error(`invalid threshold: ${key}`)
           }
           values[key] = n
         }
+        if (values[id + 'Watch'] > values[id + 'Soft'] || values[id + 'Soft'] > values[id + 'Urgent']) throw new Error(`invalid threshold order: ${id}`)
       }
       const turnsEnabled = row.value?.turnsEnabled
-      if (turnsEnabled !== undefined && typeof turnsEnabled !== 'boolean') throw new Error('invalid threshold: turnsEnabled')
+      if (typeof turnsEnabled !== 'boolean' && !(legacy && turnsEnabled === undefined)) throw new Error('invalid threshold: turnsEnabled')
       values.turnsEnabled = turnsEnabled ?? true
+      const boost = row.value?.coldCacheBoost === undefined && legacy ? LEGACY_ADDITIONS.coldCacheBoost : row.value?.coldCacheBoost
+      if (!Number.isFinite(boost) || boost < 0 || boost > 4) throw new Error('invalid threshold: coldCacheBoost')
+      values.coldCacheBoost = boost
       return { revision: row.revision, values }
     }
 
@@ -334,14 +371,15 @@ window.__ModuleLoader__.load({
           !['global', 'session'].includes(descriptor.source) || typeof descriptor.revision !== 'string' || !descriptor.revision) {
         throw new Error(typeof descriptor?.reason === 'string' ? descriptor.reason : 'session thresholds unavailable')
       }
-      const row = thresholdRow({ ns, revision: 0, value: descriptor.effective }, ns)
-      return { ...row, ns: target, settingsNs: ns, sessionId, source: descriptor.source, revision: descriptor.revision }
+      const row = thresholdRow({ ns, revision: 0, value: descriptor.effective }, ns, false)
+      return { ...row, ns: target, settingsNs: ns, sessionId, source: descriptor.source, revision: descriptor.revision,
+        globalRevision: descriptor.globalRevision }
     }
 
     function thresholdForm(base, edits) {
       const errors = {}, patch = {}, fields = {}
       if (!base) return { fields, errors, patch }
-      for (const id of METRICS) {
+      for (const id of THRESHOLD_GROUPS) {
         const percent = id === 'context'
         const values = {}
         for (const tier of TIERS) {
@@ -377,22 +415,38 @@ window.__ModuleLoader__.load({
       }
       fields.turnsEnabled = edits.turnsEnabled ?? base.values.turnsEnabled
       if (fields.turnsEnabled !== base.values.turnsEnabled) patch.turnsEnabled = fields.turnsEnabled
+      fields.coldCacheBoost = edits.coldCacheBoost ?? String(base.values.coldCacheBoost)
+      if (edits.coldCacheBoost !== undefined) {
+        const input = fields.coldCacheBoost.trim(), n = Number(input)
+        if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(input) || !Number.isFinite(n) || n < 0 || n > 4) errors.coldCacheBoost = 'thresholdBoostError'
+        else if (decimalKey(input) !== decimalKey(String(n))) errors.coldCacheBoost = 'thresholdPrecisionError'
+        else if (n !== base.values.coldCacheBoost) patch.coldCacheBoost = n
+      }
       return { fields, errors, patch }
     }
 
     function withThresholds(view, row) {
       if (!row || !Array.isArray(view?.metrics) || !view.metrics.length) return view
+      const ratio = Math.max(0, Number(view.ratio) || 0)
+      const tokenCount = Math.max(0, Number(view.tokenCount ?? view.lastInputTokens) || 0)
+      const cacheHit = tokenCount > 0 ? Math.max(0, Math.min(1, Number(view.cacheHit ?? 1) || 0)) : 1
+      const effectiveRatio = ratio * (1 + row.values.coldCacheBoost * (1 - cacheHit))
+      const ratioLevel = levelOf(effectiveRatio, row.values.contextWatch, row.values.contextSoft, row.values.contextUrgent)
+      const tokenLevel = levelOf(tokenCount, row.values.contextTokensWatch, row.values.contextTokensSoft, row.values.contextTokensUrgent)
+      const contextLevel = LEVEL_RANK[ratioLevel] >= LEVEL_RANK[tokenLevel] ? ratioLevel : tokenLevel
       let level = 'low'
       const metrics = view.metrics.map((metric) => {
         const id = metric.id
         if (!METRICS.includes(id)) return metric
         const watch = row.values[id + 'Watch'], soft = row.values[id + 'Soft'], urgent = row.values[id + 'Urgent']
-        const current = levelOf(metric.value, watch, soft, urgent)
+        const current = id === 'context' ? contextLevel : levelOf(metric.value, watch, soft, urgent)
         const enabled = id !== 'turns' || row.values.turnsEnabled !== false
         if (enabled && LEVEL_RANK[current] > LEVEL_RANK[level]) level = current
-        return { ...metric, watch, soft, urgent, enabled, level: enabled ? current : 'low' }
+        return { ...metric, value: id === 'context' ? ratio : metric.value, watch, soft, urgent, enabled, level: enabled ? current : 'low' }
       })
-      return { ...view, metrics, level }
+      return { ...view, metrics, level, ratio, effectiveRatio, tokenCount, cacheHit, ratioLevel, tokenLevel,
+        contextTokensWatch: row.values.contextTokensWatch, contextTokensSoft: row.values.contextTokensSoft,
+        contextTokensUrgent: row.values.contextTokensUrgent, coldCacheBoost: row.values.coldCacheBoost }
     }
 
     // Keep ordinary readings compact, but never round across a displayed tier.
@@ -433,9 +487,16 @@ window.__ModuleLoader__.load({
     function MetricBar({ id, metric, view, t }) {
       const info = metricValue(id, metric, view)
       const scale = n => info.urgent === 0 ? 1 : Math.max(0, Math.min(1, n / info.urgent))
-      const ratio = scale(info.value)
-      const softRatio = scale(info.soft)
-      const color = metric.enabled === false ? 'var(--dsw-alias-text-secondary, #64748b)' : LEVEL_COLOR[metric.level] ?? LEVEL_COLOR.low
+      const tokenScale = value => view.contextTokensUrgent === 0 ? 1 : Math.max(0, Math.min(1, value / (view.contextTokensUrgent || 1)))
+      const ratioProgress = scale(Number(view.effectiveRatio ?? info.value)), tokenProgress = tokenScale(Number(view.tokenCount) || 0)
+      const tokenDominates = id === 'context' && (LEVEL_RANK[view.tokenLevel] > LEVEL_RANK[view.ratioLevel] ||
+        view.tokenLevel === view.ratioLevel && tokenProgress > ratioProgress)
+      // Match the marker to the pressure signal that drives the context level;
+      // token Soft must not appear below a ratio-only Soft marker.
+      const ratio = id === 'context' ? tokenDominates ? tokenProgress : ratioProgress : scale(info.value)
+      const softRatio = tokenDominates ? tokenScale(Number(view.contextTokensSoft) || 0) : scale(info.soft)
+      const markerDisplay = tokenDominates ? `${view.contextTokensSoft} tokens` : info.softDisplay
+      const color = metric.enabled === false ? 'var(--dsw-alias-label-secondary, #64748b)' : LEVEL_COLOR[metric.level] ?? LEVEL_COLOR.low
       const label = id === 'turns' ? t('turns') : id === 'steps' ? t('steps') : t('context')
       return h(
         'div',
@@ -462,8 +523,14 @@ window.__ModuleLoader__.load({
           h('span', {
             className: 'dsh-handoff-marker',
             style: { left: `${Math.round(softRatio * 100)}%` },
-            title: `${t('threshold')} ${info.softDisplay}`,
+            title: `${t('threshold')} ${markerDisplay}`,
           }),
+        ),
+        id === 'context' && h('div', { className: 'dsh-handoff-context-detail' },
+          h('span', null, `${t('contextRaw')}: ${metricPercent(Number(view.ratio) || 0, metric)}`),
+          h('span', null, `${t('contextEffective')}: ${metricPercent(Number(view.effectiveRatio ?? view.ratio) || 0, metric)} · ${levelLabel(t, view.ratioLevel ?? metric.level)}`),
+          h('span', { style: { color: LEVEL_COLOR[view.tokenLevel] ?? color } }, `${t('contextTokens')}: ${Number(view.tokenCount ?? view.lastInputTokens) || 0} / ${view.contextTokensSoft ?? LEGACY_ADDITIONS.contextTokensSoft} · ${t('contextTokenSignal')}: ${levelLabel(t, view.tokenLevel ?? 'low')}`),
+          h('span', null, `${t('cacheHit')}: ${pct(Number(view.cacheHit ?? 1))} · ${t('coldCacheBoost')}: ${view.coldCacheBoost ?? LEGACY_ADDITIONS.coldCacheBoost}`),
         ),
       )
     }
@@ -491,7 +558,7 @@ window.__ModuleLoader__.load({
         if (started !== epoch) throw new Error('connection reset')
         const prev = latest.get(ns)
         if (prev && prev.revision > row.revision) return prev // late describe before a newer write
-        const next = { ...row, ns, writable, epoch }
+        const next = { ...row, ns, writable, epoch, confirmedOrder: ++thresholdConfirmation }
         latest.set(ns, next)
         for (const listener of listeners.get(ns) ?? []) listener(next)
         return next
@@ -533,7 +600,7 @@ window.__ModuleLoader__.load({
         } catch {}
         return () => { offChange?.(); offReset?.() }
       }, 'session-handoff threshold invalidations')
-      return { cached: ns => latest.get(ns), read, update, subscribe }
+      return { cached: ns => latest.get(ns), connectionEpoch: () => epoch, read, update, subscribe }
     }
 
     // Session revisions are opaque CAS tokens. Order replies by request and
@@ -548,13 +615,19 @@ window.__ModuleLoader__.load({
       }
       function accept(target, row, started) {
         if (started !== epoch) throw new Error('connection reset')
-        const next = { ...row, writable: typeof controller()?.execute === 'function', epoch }
+        const prev = latest.get(target)
+        const unchanged = prev?.epoch === epoch && prev.revision === row.revision && prev.globalRevision === row.globalRevision
+        const next = { ...row, writable: typeof controller()?.execute === 'function', epoch,
+          confirmedOrder: unchanged ? prev.confirmedOrder : ++thresholdConfirmation }
         latest.set(target, next)
         for (const listener of listeners.get(target) ?? []) listener(next)
         return next
       }
       function refresh(target) {
-        if (listeners.has(target)) void read(target).catch(() => {})
+        if (listeners.has(target)) {
+          state(target).generation++ // invalidate reads started before the observed projection/event
+          void read(target).catch(() => {})
+        }
       }
       function watchChanges() {
         if (offChange) return
@@ -592,12 +665,19 @@ window.__ModuleLoader__.load({
       }
       async function write(target, payload) {
         const started = epoch, pending = state(target)
-        pending.generation++
-        try {
-          const row = await invoke(target, payload)
-          pending.generation++
-          return accept(target, row, started)
-        } catch (error) { pending.generation++; throw error }
+        const generation = ++pending.generation, seq = ++pending.seq
+        const row = await invoke(target, payload)
+        if (started !== epoch) throw new Error('connection reset')
+        if (generation !== pending.generation || seq < pending.accepted) {
+          // The Host may already have committed this write, but a later read
+          // or write has confirmed a newer state. Never publish the late answer
+          // or report a success that clears this editor's original draft.
+          const error = new Error('superseded threshold write; reload before saving')
+          error.code = 'session-thresholds/conflict'
+          throw error
+        }
+        pending.accepted = seq
+        return accept(target, row, started)
       }
       function subscribe(target, listener) {
         const set = listeners.get(target) ?? new Set()
@@ -727,7 +807,7 @@ window.__ModuleLoader__.load({
         setEditor(old => {
           if (!old?.base || old.saving || old.loading || old.clear) return old
           const next = { ...old.edits, [key]: value }
-          const id = METRICS.find(id => key.startsWith(id))
+          const id = THRESHOLD_GROUPS.find(id => TIERS.some(tier => key === id + tier))
           if (key === 'turnsEnabled' ? value === old.base.values.turnsEnabled : value === thresholdText(id, old.base.values[key])) delete next[key]
           const latest = io.cached(ns)
           if (!Object.keys(next).length && latest && (!old.conflict || !sameVersion(old.base, latest))) return cleanEditor(latest)
@@ -769,7 +849,8 @@ window.__ModuleLoader__.load({
       }
       const notice = state.saving ? 'thresholdSaving' : state.loading ? 'thresholdLoading' :
         state.note || (state.stale ? 'thresholdStale' : !state.base ? 'thresholdUnavailable' : !state.writable ? 'thresholdReadonly' : '')
-      const hiddenErrors = !state.clear && !advanced && Object.keys(state.errors).some(key => !key.endsWith('Soft'))
+      const hiddenErrors = !state.clear && !advanced && Object.keys(state.errors).some(key =>
+        THRESHOLD_GROUPS.some(id => key === id + 'Watch' || key === id + 'Urgent'))
       return h('div', { className: 'dsh-handoff-threshold-editor' },
         state.base && h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': advanced,
           onClick: () => setAdvanced(!advanced) }, t('thresholdAdvanced')),
@@ -777,10 +858,18 @@ window.__ModuleLoader__.load({
           h('input', { type: 'checkbox', name: 'turnsEnabled', checked: state.fields.turnsEnabled,
             disabled, onChange: event => state.change('turnsEnabled', event.target.checked) }),
           t('turnsEnabled')),
-        state.base && h('div', { className: 'dsh-handoff-threshold-groups' }, ...METRICS.map(id =>
+        state.base && h('div', { className: 'dsh-handoff-threshold-groups' }, ...THRESHOLD_GROUPS.map(id =>
           h('fieldset', { key: id }, h('legend', null, t(id) + (id === 'context' ? ' (%)' : '')),
             ...(advanced ? TIERS : ['Soft']).map(tier => field(id, tier))),
         )),
+        state.base && h('label', { className: 'dsh-handoff-threshold-field' },
+          h('span', null, t('coldCacheBoost')),
+          h('input', { type: 'text', inputMode: 'decimal', name: 'coldCacheBoost', value: state.fields.coldCacheBoost, disabled,
+            'aria-label': t('coldCacheBoost'), 'aria-invalid': Boolean(state.errors.coldCacheBoost),
+            'aria-describedby': state.errors.coldCacheBoost ? `${groupId}-coldCacheBoost` : undefined,
+            onChange: event => state.change('coldCacheBoost', event.target.value) }),
+          state.errors.coldCacheBoost && h('small', { id: `${groupId}-coldCacheBoost`, className: 'dsh-handoff-field-error' }, t(state.errors.coldCacheBoost))),
+        state.base && h('p', { className: 'dsh-handoff-threshold-note' }, t('coldCacheHint')),
         hiddenErrors && h('p', { className: 'dsh-handoff-field-error' }, t('thresholdAdvancedError')),
         state.clear && h('p', { className: 'dsh-handoff-threshold-note' }, t('thresholdRestorePending')),
         notice && h('p', { className: 'dsh-handoff-threshold-note', role: 'status' },
@@ -807,6 +896,7 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const [sent, setSent] = React.useState(false)
       const [preset, setPreset] = React.useState('')
+      const [model, setModel] = React.useState('')
       const [editing, setEditing] = React.useState(false)
       const [draftPrompt, setDraftPrompt] = React.useState('')
       const [customPrompt, setCustomPrompt] = React.useState(readStoredPrompt())
@@ -832,6 +922,29 @@ window.__ModuleLoader__.load({
       const sessionNs = scoped && descriptor?.version === 1 && descriptor.sessionId === sessionId &&
         descriptor.ns === settingsNs ? sessionTarget(settingsNs, sessionId) : ''
       const canSession = props.useAccess?.('commands/execute') === true
+      const projectedSnapshots = React.useRef(new Map())
+      const latestProjected = React.useRef(new Map())
+      const projectionEpoch = thresholdAccess.connectionEpoch()
+      const observedEpoch = React.useRef(projectionEpoch)
+      if (observedEpoch.current !== projectionEpoch) {
+        projectedSnapshots.current.clear(); latestProjected.current.clear()
+        observedEpoch.current = projectionEpoch
+      }
+      const projectionVersion = sessionNs ? JSON.stringify([sessionNs, descriptor?.revision, projectionEpoch]) : ''
+      if (!projectedSnapshots.current.has(projectionVersion)) {
+        let row = null
+        if (sessionNs) {
+          try { row = { ...sessionThresholdRow(descriptor, sessionNs), epoch: projectionEpoch, confirmedOrder: ++thresholdConfirmation } } catch {}
+        }
+        // A new projection revision is authoritative too. An older cached
+        // global/session read must not overwrite it while a refresh is pending.
+        // Unchanged projections retain their order so write answers win at once.
+        projectedSnapshots.current.set(projectionVersion, row)
+        if (projectedSnapshots.current.size > 512) projectedSnapshots.current.delete(projectedSnapshots.current.keys().next().value)
+        const prev = latestProjected.current.get(sessionNs)
+        const olderGlobal = prev && Number.isSafeInteger(prev.globalRevision) && Number.isSafeInteger(row?.globalRevision) && row.globalRevision < prev.globalRevision
+        if (row && !olderGlobal) latestProjected.current.set(sessionNs, row)
+      }
       // Session scope is available only when this Session's command permission
       // is granted. Otherwise keep global settings usable and avoid a dead-end.
       const scope = scoped && canSession && sessionNs ? (canRead ? thresholdScope : 'session') : 'global'
@@ -844,18 +957,33 @@ window.__ModuleLoader__.load({
         // A read preserves drafts, including a staged clear.
         if (sessionNs && canSession && sessionThresholdAccess.cached(sessionNs)) sessionThresholdAccess.refresh(sessionNs)
       }, [sessionNs, canSession, sessionThresholdAccess, descriptor?.revision])
-      let projectedThresholds = null
-      if (sessionNs) {
-        try { projectedThresholds = sessionThresholdRow(descriptor, sessionNs) } catch {}
-      }
-      const sessionLive = sessionThresholds.live ?? projectedThresholds
+      const projectedThresholds = latestProjected.current.get(sessionNs)
+      const cachedSession = sessionThresholds.live
+      const cachedIsOlderGlobal = cachedSession && projectedThresholds && cachedSession.epoch === projectedThresholds.epoch &&
+        Number.isSafeInteger(cachedSession.globalRevision) && Number.isSafeInteger(projectedThresholds.globalRevision) && cachedSession.globalRevision < projectedThresholds.globalRevision
+      const sessionLive = cachedSession && !cachedIsOlderGlobal && (!projectedThresholds || cachedSession.epoch > projectedThresholds.epoch ||
+        cachedSession.epoch === projectedThresholds.epoch && cachedSession.confirmedOrder >= projectedThresholds.confirmedOrder)
+        ? cachedSession : projectedThresholds
       const source = sessionLive?.source ?? descriptor?.source
       const editorState = { ...thresholds, canRestore: scope === 'session' && source === 'session' && thresholds.writable }
       React.useEffect(() => {
         if (open) dialogRef.current?.focus({ preventScroll: true })
         else setSettingsOpen(false)
       }, [open])
-      const view = withThresholds(projection, sessionLive ?? globalThresholds.live)
+      const globalLive = globalThresholds.live
+      // Global settings revisions are numeric within one connection. The
+      // Session descriptor's CAS revision is opaque; use its explicit global
+      // revision instead so late older describes/projections cannot win simply
+      // because they arrived last. Older Hosts without that field use observed
+      // confirmations, but unchanged/previously seen projections retain order.
+      const globalIsNewer = globalLive && (!sessionLive ? true : globalLive.epoch !== sessionLive.epoch
+        ? globalLive.epoch > sessionLive.epoch
+        : Number.isSafeInteger(sessionLive.globalRevision) && Number.isSafeInteger(globalLive.revision) && sessionLive.globalRevision !== globalLive.revision
+          ? globalLive.revision > sessionLive.globalRevision
+          : (globalLive.confirmedOrder ?? 0) >= (sessionLive.confirmedOrder ?? 0))
+      const activeThresholds = sessionLive?.source === 'session' && (!globalLive || sessionLive.epoch >= globalLive.epoch)
+        ? sessionLive : globalIsNewer ? globalLive : sessionLive
+      const view = withThresholds(projection, activeThresholds)
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -921,12 +1049,17 @@ window.__ModuleLoader__.load({
       }, [sent, view?.handoffPending, view?.handoffSucceeded])
 
       const level = view?.level ?? 'low'
+      const ratio = Number(view?.ratio) || 0
       const contextMetric = Array.isArray(view?.metrics) && view.metrics.find(metric => metric.id === 'context')
-      const contextPercent = contextMetric ? metricValue('context', contextMetric, view).display : pct(Number(view?.ratio) || 0)
+      const contextPercent = contextMetric ? metricPercent(ratio, contextMetric) : pct(ratio)
+      const contextSummary = `${contextPercent} · ${t('contextTokens')} ${Number(view?.tokenCount ?? view?.lastInputTokens) || 0} · ${levelLabel(t, level)}`
       const turn = Number(view?.turn) || 0
       const step = Number(view?.step) || 0
       const presets = Array.isArray(view?.presets)
         ? view.presets.filter((row) => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.id !== '')
+        : []
+      const models = Array.isArray(view?.models)
+        ? view.models.filter((row) => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.id !== '')
         : []
       const succeeded = view?.handoffSucceeded === true
       const pending = view?.handoffPending === true || sent
@@ -984,11 +1117,15 @@ window.__ModuleLoader__.load({
         if (chosen !== undefined && chosen.broken !== true) {
           prompt += `\n\n${t('modePrompt').replace('{name}', chosen.name ?? chosen.id).replaceAll('{id}', chosen.id)}`
         }
+        const chosenModel = models.find((row) => row.id === model)
+        if (chosenModel !== undefined) {
+          prompt += `\n\n${t('modelPrompt').replaceAll('{model}', chosenModel.id)}`
+        }
         inputActions.setDraft(prompt)
         inputActions.submit()
         setSent(true)
         setOpen(false)
-      }, [activePrompt, contextPercent, inputActions, level, preset, presets, step, succeeded, t, turn])
+      }, [activePrompt, contextPercent, inputActions, level, model, models, preset, presets, step, succeeded, t, turn])
 
       const openNewSession = React.useCallback(() => {
         const id = view?.newSessionId
@@ -1118,6 +1255,33 @@ window.__ModuleLoader__.load({
                 ),
                 h('span', { className: 'dsh-handoff-mode-hint' }, t('modeHint')),
               ),
+            models.length > 0 &&
+              h(
+                'div',
+                { className: 'dsh-handoff-mode' },
+                h(
+                  'label',
+                  { className: 'dsh-handoff-mode-label' },
+                  t('model'),
+                  h(
+                    'select',
+                    {
+                      className: 'dsh-handoff-mode-select',
+                      value: model,
+                      onChange: (event) => setModel(event.target.value),
+                    },
+                    h('option', { value: '' }, t('modelInherit')),
+                    ...models.map((row) =>
+                      h(
+                        'option',
+                        { key: row.id, value: row.id },
+                        `${row.providerName ?? row.provider} · ${row.name ?? row.model}`,
+                      ),
+                    ),
+                  ),
+                ),
+                h('span', { className: 'dsh-handoff-mode-hint' }, t('modelHint')),
+              ),
             h(
               'div',
               { className: 'dsh-handoff-prompt' },
@@ -1212,20 +1376,50 @@ window.__ModuleLoader__.load({
             'aria-expanded': open ? 'true' : 'false',
             'aria-label': canOpen
               ? t('openNew')
-              : `${t('title')} · ${t('context')} ${contextPercent} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
+              : `${t('title')} · ${t('context')} ${contextSummary} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
             title: canOpen
               ? `${t('openNew')} · ${view.newSessionId}`
-              : `${levelLabel(t, level)} · ${t('context')} ${contextPercent} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
+              : `${levelLabel(t, level)} · ${t('context')} ${contextSummary} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
             style: { color: accent },
             onClick: canOpen ? openNewSession : () => setOpen((value) => !value),
           },
-          h('span', {
-            className: 'dsh-handoff-pip',
-            'data-level': pipLevel,
-            'aria-hidden': 'true',
-            style: { background: pipColor },
-          }),
+          (() => {
+            const ringRadius = 5
+            const ringLength = 2 * Math.PI * ringRadius
+            const ringRatio = Math.max(0, Math.min(1, Number(view?.ratio) || 0))
+            return h(
+              'svg',
+              {
+                className: 'dsh-handoff-ring',
+                width: 14,
+                height: 14,
+                viewBox: '0 0 14 14',
+                'data-level': pipLevel,
+                'aria-hidden': 'true',
+              },
+              h('circle', {
+                cx: 7,
+                cy: 7,
+                r: ringRadius,
+                fill: 'none',
+                stroke: 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.12))',
+                strokeWidth: 2,
+              }),
+              h('circle', {
+                cx: 7,
+                cy: 7,
+                r: ringRadius,
+                fill: 'none',
+                stroke: pipColor,
+                strokeWidth: 2,
+                strokeLinecap: 'round',
+                strokeDasharray: `${Math.round(ringRatio * ringLength * 100) / 100} ${ringLength}`,
+                transform: 'rotate(-90 7 7)',
+              }),
+            )
+          })(),
           h('span', { className: 'dsh-handoff-title' }, canOpen ? t('openNew') : t('title')),
+          !canOpen && h('span', { className: 'dsh-handoff-pct' }, `${contextPercent}${view?.tokenLevel && LEVEL_RANK[view.tokenLevel] > LEVEL_RANK[view.ratioLevel ?? 'low'] ? ` · ${Number(view.tokenCount) || 0} tokens` : ''}`),
         ),
       )
     }
@@ -1278,6 +1472,22 @@ window.__ModuleLoader__.load({
         border-radius: 999px;
         background: var(--dsw-alias-state-success-primary, #16a34a);
       }
+      .dsh-handoff-ring {
+        flex: 0 0 auto;
+        margin-right: 5px;
+      }
+      .dsh-handoff-ring[data-level="recommended"],
+      .dsh-handoff-ring[data-level="urgent"],
+      .dsh-handoff-ring[data-level="pending"] {
+        animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
+      }
+      .dsh-handoff-pct {
+        margin-left: 5px;
+        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55));
+        font-size: 10px;
+        line-height: 18px;
+        font-variant-numeric: tabular-nums;
+      }
       .dsh-handoff-pip[data-level="recommended"],
       .dsh-handoff-pip[data-level="urgent"],
       .dsh-handoff-pip[data-level="pending"] {
@@ -1288,10 +1498,12 @@ window.__ModuleLoader__.load({
         50% { opacity: .55; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .dsh-handoff-pip { animation: none !important; }
+        .dsh-handoff-pip,
+        .dsh-handoff-ring { animation: none !important; }
       }
       .dsh-handoff-pip-muted { background: var(--dsw-alias-label-tertiary, rgba(0,0,0,.28)); }
       .dsh-handoff-pop {
+        box-sizing: border-box;
         position: absolute;
         right: 0;
         bottom: calc(100% + 6px);
@@ -1388,6 +1600,7 @@ window.__ModuleLoader__.load({
       .dsh-handoff-metric-label { color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65)); }
       .dsh-handoff-metric-value strong { font-size: 11px; }
       .dsh-handoff-metric-soft { color: var(--dsw-alias-label-secondary, rgba(0,0,0,.45)); }
+      .dsh-handoff-context-detail { display: grid; gap: 3px; margin-top: 5px; font-size: 10px; line-height: 1.4; color: var(--dsw-alias-label-secondary, #666); overflow-wrap: anywhere; }
       .dsh-handoff-track {
         position: relative;
         height: 5px;
@@ -1424,6 +1637,8 @@ window.__ModuleLoader__.load({
       }
       .dsh-handoff-threshold-toggle::before { content: '▸'; }
       .dsh-handoff-threshold-toggle[aria-expanded="true"]::before { content: '▾'; }
+      .dsh-handoff-root button:focus-visible,
+      .dsh-handoff-root select:focus-visible { outline: 2px solid var(--dsw-static-blue-500, #2563eb); outline-offset: 1px; }
       .dsh-handoff-threshold-editor { padding-top: 5px; }
       .dsh-handoff-threshold-scope { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
       .dsh-handoff-threshold-scope select {
